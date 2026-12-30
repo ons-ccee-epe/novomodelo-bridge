@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 import polars as pl
 
-from novomodelo_bridge.comparators.code_alignment import Side
+from novomodelo_bridge.comparators.code_alignment import (
+    COMPARED,
+    REFERENCE,
+    CodedEntity,
+    LineAlignment,
+    Side,
+    line_entity_ids,
+)
 from novomodelo_bridge.core.agreement import DEFAULT_TOLERANCE, Band, band, gap
+from novomodelo_bridge.novomodelo.hydro_derived import MIN_TURBINED_M3S
 
 
 @dataclass
@@ -146,7 +155,8 @@ class ResultComparison:
 
 @dataclass(frozen=True)
 class SideValue:
-    """The value of an entity that only one side has.
+    """A value only one side has: of an entity the other side lacks, or, for a
+    paired entity, at a stage and variable the other side has no value for.
 
     ``entity_id`` is the entity's code, ``side`` is the side that has it, and
     ``bus`` is the code of its bus on that side, ``None`` where none applies.
@@ -160,6 +170,98 @@ class SideValue:
     side: Side
     value: float
     bus: int | None = None
+
+
+def side_values(
+    entity_type: str,
+    entities: Sequence[CodedEntity],
+    values: Mapping[tuple[int, int, str], float],
+    side: Side,
+) -> list[SideValue]:
+    """The values *side* gives the entities only it has, from its
+    ``{(code, stage, variable): value}``."""
+    by_code = {entity.code: entity for entity in entities}
+    return [
+        SideValue(
+            entity_type=entity_type,
+            entity_id=code,
+            entity_name=by_code[code].name or str(code),
+            stage=stage,
+            variable=variable,
+            side=side,
+            value=value,
+            bus=by_code[code].bus,
+        )
+        for (code, stage, variable), value in sorted(values.items())
+        if code in by_code
+    ]
+
+
+def line_side_values(
+    lines: LineAlignment,
+    reference: Mapping[tuple[int, int], float],
+    compared: Mapping[tuple[int, int], float],
+) -> list[SideValue]:
+    """The net flow of the lines only one side has, from that side's
+    ``{(line code, stage): flow}``, under the ids of
+    :func:`~novomodelo_bridge.comparators.code_alignment.line_entity_ids`."""
+    entity_ids = line_entity_ids(lines)
+    flows_by_side = {REFERENCE: reference, COMPARED: compared}
+    return [
+        SideValue(
+            entity_type="line",
+            entity_id=entity_ids[line],
+            entity_name=line.name,
+            stage=stage,
+            variable="net_flow_mw",
+            side=side,
+            value=value,
+        )
+        for line, side in lines.one_sided
+        for (code, stage), value in sorted(flows_by_side[side].items())
+        if code == line.code
+    ]
+
+
+def unmatched_values(
+    entity_type: str,
+    labels: Mapping[int, str],
+    reference: Mapping[tuple[int, int, str], float],
+    compared: Mapping[tuple[int, int, str], float],
+) -> list[SideValue]:
+    """The values of the paired entities (*labels*) that one side has and the
+    other lacks: they join that side's aggregates and no comparison."""
+    return [
+        SideValue(
+            entity_type=entity_type,
+            entity_id=code,
+            entity_name=labels[code],
+            stage=stage,
+            variable=variable,
+            side=side,
+            value=value,
+        )
+        for side, values, others in (
+            (REFERENCE, reference, compared),
+            (COMPARED, compared, reference),
+        )
+        for (code, stage, variable), value in sorted(values.items())
+        if code in labels and (code, stage, variable) not in others
+    ]
+
+
+def realized_productivity(
+    values: Mapping[tuple[int, int, str], float],
+) -> dict[tuple[int, int, str], float]:
+    """Generation over turbined flow, in MW per m³/s, per plant and stage that
+    turbines more than ``MIN_TURBINED_M3S`` (below it the ratio is 0/0 noise)."""
+    return {
+        (code, stage, "productivity_mw_per_m3s"): generation / turbined
+        for (code, stage, variable), turbined in values.items()
+        if variable == "turbined_m3s"
+        and turbined > MIN_TURBINED_M3S
+        and (generation := values.get((code, stage, "generation_mw"))) is not None
+    }
 
 
 @dataclass

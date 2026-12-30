@@ -1,8 +1,8 @@
-"""Tests for :mod:`novomodelo_bridge.core.case_identity`: a deck and a case are
-paired by name, so a case numbered by deck code and one numbered by position
-both read; a case of another deck is refused, and so is a run output holding
-hydro ids its case does not hold. The rule that refuses a case numbered by
-position takes the version that converted it, else a hydro id 0."""
+"""Tests for :mod:`novomodelo_bridge.core.case_identity`: ``pair_by_name`` reads
+a case numbered by deck code and one numbered by position and refuses a case of
+another deck; a run output holding hydro ids its case does not hold is refused.
+The rule that refuses a case numbered by position takes the version that
+converted it, else a hydro id 0."""
 
 from __future__ import annotations
 
@@ -81,8 +81,6 @@ class TestPairByName:
 
         assert ids == CaseIds()
         assert ids.hydro(275) == 275
-        assert ids.thermal(86) == 86
-        assert ids.bus(6) == 6
 
     def test_a_case_of_another_deck_is_refused_naming_the_plants_that_differ(
         self,
@@ -250,30 +248,25 @@ class TestUnpairedThermalsAndBuses:
 
 
 class TestCaseIdsLookups:
-    def test_the_deck_id_of_a_case_id_inverts_the_pairing(self) -> None:
+    def test_the_deck_bus_of_a_case_bus_inverts_the_pairing(self) -> None:
         ids = pair_by_name(_DECK, _POSITION_CASE)
 
-        assert [ids.deck_hydro(i) for i in range(4)] == [1, 2, 6, 275]
         assert [ids.deck_bus(i) for i in range(6)] == [1, 2, 3, 4, 11, 6]
-        assert ids.deck_thermal(1) == 86
 
-    def test_a_deck_id_the_pairing_moved_is_no_case_id(self) -> None:
+    def test_a_deck_bus_the_pairing_moved_is_no_case_bus(self) -> None:
         ids = pair_by_name(_DECK, _POSITION_CASE)
 
-        assert ids.deck_hydro(6) is None
         assert ids.deck_bus(11) is None
 
-    def test_a_case_id_outside_the_pairing_maps_to_itself(self) -> None:
+    def test_a_case_bus_outside_the_pairing_maps_to_itself(self) -> None:
         ids = pair_by_name(_DECK, _POSITION_CASE)
 
-        assert ids.deck_hydro(1001) == 1001
-        assert ids.deck_thermal(500) == 500
+        assert ids.deck_bus(1001) == 1001
 
-    def test_the_default_maps_every_id_to_itself_both_ways(self) -> None:
+    def test_the_default_maps_every_id_to_itself(self) -> None:
         ids = CaseIds()
 
-        assert (ids.hydro(66), ids.deck_hydro(66)) == (66, 66)
-        assert (ids.bus(6), ids.deck_bus(6)) == (6, 6)
+        assert (ids.hydro(66), ids.deck_bus(6)) == (66, 6)
 
 
 class TestRefusePositionalCase:

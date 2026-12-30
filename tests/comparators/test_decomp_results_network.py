@@ -1,12 +1,13 @@
 """Network-tab tests for ``comparators.decomp.results``.
 
-Covers corridor/line alignment, the DECOMP interchange side, line entity
-names and result comparisons, and the Network tab's ``build_decomp_dataset``
+Covers the DECOMP interchange side, the line result comparisons and the values
+of the lines only one side has, and the Network tab's ``build_decomp_dataset``
 rows.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 from typing import Any
@@ -15,14 +16,22 @@ import pandas as pd
 import polars as pl
 import pytest
 
+from novomodelo_bridge.comparators.code_alignment import (
+    COMPARED,
+    REFERENCE,
+    CodedEntity,
+    LineAlignment,
+    LineEnds,
+    align_by_code,
+    align_lines,
+)
 from novomodelo_bridge.comparators.decomp.results import (
-    _corridor_line_alignment,
+    _AlignedDecompFrames,
     _interc_side,
-    _line_entity_names,
     _line_result_comparisons,
-    _read_novomodelo_lines_index,
     build_decomp_dataset,
 )
+from novomodelo_bridge.comparators.model import SideValue
 from novomodelo_bridge.comparators.report_builder import build_comparison_report
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.decomp.id_map import DecompIdMap
@@ -30,7 +39,6 @@ from tests.comparators.conftest import (
     _aligned_fixture,
     _patch_aligned_frames,
     _patch_shared_case,
-    _unmapped_codes,
 )
 
 
@@ -81,95 +89,26 @@ def _write_line_bounds_parquet(case_dir: Path, rows: list[dict[str, Any]]) -> No
     pd.DataFrame(rows).to_parquet(constraints_dir / "line_bounds.parquet")
 
 
-class TestCorridorLineAlignment:
-    """``_corridor_line_alignment`` -- corridor (bus_de, bus_para)
-    -> the novomodelo (line_id, sign) that carries it."""
+_BUSES = align_by_code(
+    "bus",
+    [CodedEntity(1, "SE"), CodedEntity(2, "S"), CodedEntity(3, "NE")],
+    [CodedEntity(1, "SE"), CodedEntity(2, "S"), CodedEntity(3, "NE")],
+)
 
-    def test_direct_line_corridor_maps_with_positive_sign(self, tmp_path: Path) -> None:
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
 
-        alignment = _corridor_line_alignment(output_dir)
+def _deck(code: int, source: int, target: int, name: str = "") -> LineEnds:
+    return LineEnds(code, name or f"{source}-{target}", source, target)
 
-        assert alignment[(1, 2)] == (0, 1)
 
-    def test_reverse_declared_line_gets_negative_sign(self, tmp_path: Path) -> None:
-        """A novomodelo line declared S -> SE realizes the SE -> S corridor with
-        sign -1, orienting the line's own net_flow_mw onto the requested
-        direction."""
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 2, 1)])
+def _lines(deck: list[LineEnds], case: list[LineEnds] | None = None) -> LineAlignment:
+    return align_lines(deck, deck if case is None else case, _BUSES)
 
-        alignment = _corridor_line_alignment(output_dir)
 
-        assert alignment[(1, 2)] == (0, -1)
-
-    def test_a_transhipment_line_carries_only_its_own_corridor(
-        self, tmp_path: Path
-    ) -> None:
-        """SE<->IV and IV<->S each carry their own corridor; with no direct
-        SE-S line, SE -> S is not built out of the two."""
-        id_map = _decomp_id_map_three_subsystems()
-        transhipment = id_map.transhipment_bus_id
-        output_dir = _write_lines_json(
-            tmp_path,
-            [
-                _line_entry(0, 1, transhipment),
-                _line_entry(1, transhipment, 2),
-            ],
-        )
-
-        alignment = _corridor_line_alignment(output_dir)
-
-        assert alignment[(1, transhipment)] == (0, 1)
-        assert alignment[(transhipment, 1)] == (0, -1)
-        assert alignment[(transhipment, 2)] == (1, 1)
-        assert (1, 2) not in alignment
-
-    def test_a_line_declared_in_the_corridor_direction_wins(
-        self, tmp_path: Path
-    ) -> None:
-        output_dir = _write_lines_json(
-            tmp_path, [_line_entry(0, 2, 1), _line_entry(1, 1, 2)]
-        )
-
-        alignment = _corridor_line_alignment(output_dir)
-
-        assert alignment[(1, 2)] == (1, 1)
-        assert alignment[(2, 1)] == (0, 1)
-
-    def test_corridor_with_no_realizing_path_is_absent(self, tmp_path: Path) -> None:
-        # Only SE-S is wired; NE (bus id 3) has no line at all.
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
-
-        alignment = _corridor_line_alignment(output_dir)
-
-        assert (1, 3) not in alignment
-        assert (3, 1) not in alignment
-
-    def test_missing_lines_json_yields_an_empty_alignment(self, tmp_path: Path) -> None:
-        output_dir = tmp_path / "output"
-        output_dir.mkdir()
-
-        assert _corridor_line_alignment(output_dir) == {}
-
-    def test_ambiguous_duplicate_line_pair_is_excluded_not_guessed(
-        self, tmp_path: Path
-    ) -> None:
-        """Two lines declared for the same ordered bus pair make that leg
-        ambiguous -- both are dropped rather than one picked arbitrarily."""
-        output_dir = _write_lines_json(
-            tmp_path, [_line_entry(0, 1, 2), _line_entry(1, 1, 2)]
-        )
-
-        with dx.collect() as collected:
-            assert (1, 2) not in _read_novomodelo_lines_index(output_dir)
-        assert (1, 2) not in _corridor_line_alignment(output_dir)
-
-        [diag] = collected
-        assert diag.code == "line-bus-pair-ambiguous"
-        assert diag.severity is dx.Severity.WARNING
-        assert diag.title == "Bus pairs joined by several lines (1)"
-        assert diag.table is not None
-        assert diag.table.rows == [[1, 2]]
+def _aligned_with_lines(lines: LineAlignment) -> _AlignedDecompFrames:
+    aligned = _aligned_fixture()
+    return dataclasses.replace(
+        aligned, alignment=dataclasses.replace(aligned.alignment, lines=lines)
+    )
 
 
 #: The names ``dec_oper_interc`` prints beside each code of
@@ -205,8 +144,8 @@ def _dec_oper_interc_frame(
 
 
 class TestIntercSide:
-    """``_interc_side`` -- the aligned per-(novomodelo line_id, stage)
-    DECOMP net-flow frame, plus the unresolved-corridor report."""
+    """``_interc_side`` -- DECOMP's net flow per (deck line, stage), plus the
+    unresolved-corridor report."""
 
     def _patch_interc(
         self, monkeypatch: pytest.MonkeyPatch, frame: pl.DataFrame
@@ -219,21 +158,15 @@ class TestIntercSide:
     def test_direct_line_corridor_reproduces_a_positive_flow(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """Sign orientation: a known de -> para positive flow, on a novomodelo
-        line declared in that same de -> para direction, yields a positive
-        aligned novomodelo net-flow."""
         id_map = _decomp_id_map_three_subsystems()
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
         self._patch_interc(
             monkeypatch, _dec_oper_interc_frame(de=1, para=2, origem_mw=250.0)
         )
 
-        result, unresolved = _interc_side(tmp_path, output_dir, id_map)
+        flows, unresolved = _interc_side(tmp_path, [_deck(0, 1, 2)], id_map)
 
         assert unresolved == []
-        assert result.to_dicts() == [
-            {"entity_id": 0, "stage_id": 0, "net_flow_mw": 250.0}
-        ]
+        assert flows == {(0, 0): 250.0}
 
     def test_corridors_to_the_code_less_transhipment_node_resolve_by_name(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -242,10 +175,6 @@ class TestIntercSide:
         with a null code; each lands on its own transhipment line."""
         id_map = _decomp_id_map_three_subsystems()
         transhipment = id_map.transhipment_bus_id
-        output_dir = _write_lines_json(
-            tmp_path,
-            [_line_entry(0, 1, transhipment), _line_entry(1, transhipment, 2)],
-        )
         self._patch_interc(
             monkeypatch,
             pl.concat(
@@ -256,79 +185,56 @@ class TestIntercSide:
             ),
         )
 
-        result, unresolved = _interc_side(tmp_path, output_dir, id_map)
+        flows, unresolved = _interc_side(
+            tmp_path,
+            [_deck(0, 1, transhipment), _deck(1, transhipment, 2)],
+            id_map,
+        )
 
         assert unresolved == []
-        by_line = {
-            row["entity_id"]: row["net_flow_mw"] for row in result.iter_rows(named=True)
-        }
-        assert by_line == {0: 180.0, 1: 150.0}
+        assert flows == {(0, 0): 180.0, (1, 0): 150.0}
 
-    def test_unresolved_corridor_is_reported_and_excluded_from_the_frame(
+    def test_unresolved_corridor_is_reported_and_excluded(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         id_map = _decomp_id_map_three_subsystems()
-        # NE (code 3, bus id 3) has no realizing line at all.
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
+        # NE (code 3, bus id 3) has no deck line at all.
         self._patch_interc(
             monkeypatch, _dec_oper_interc_frame(de=1, para=3, origem_mw=90.0)
         )
 
-        result, unresolved = _interc_side(tmp_path, output_dir, id_map)
+        flows, unresolved = _interc_side(tmp_path, [_deck(0, 1, 2)], id_map)
 
-        assert result.is_empty()
+        assert flows == {}
         assert unresolved == [(1, 3)]
 
-    def test_missing_lines_json_leaves_every_corridor_unresolved(
+    def test_reverse_declared_line_flips_the_sign(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         id_map = _decomp_id_map_three_subsystems()
-        output_dir = tmp_path / "output"
-        output_dir.mkdir()
         self._patch_interc(
             monkeypatch, _dec_oper_interc_frame(de=1, para=2, origem_mw=100.0)
         )
 
-        result, unresolved = _interc_side(tmp_path, output_dir, id_map)
-
-        assert result.is_empty()
-        assert unresolved == [(1, 2)]
-
-    def test_reverse_declared_line_flips_the_aligned_sign(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """The novomodelo line runs S -> SE; the DECOMP corridor is declared
-        SE -> S with a positive flow, so the aligned novomodelo net-flow must be
-        negative to stay oriented to the line's own
-        source_bus_id -> target_bus_id convention."""
-        id_map = _decomp_id_map_three_subsystems()
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 2, 1)])
-        self._patch_interc(
-            monkeypatch, _dec_oper_interc_frame(de=1, para=2, origem_mw=100.0)
-        )
-
-        result, unresolved = _interc_side(tmp_path, output_dir, id_map)
+        flows, unresolved = _interc_side(tmp_path, [_deck(0, 2, 1)], id_map)
 
         assert unresolved == []
-        assert result.to_dicts() == [
-            {"entity_id": 0, "stage_id": 0, "net_flow_mw": -100.0}
-        ]
+        assert flows == {(0, 0): -100.0}
 
     def test_losses_are_read_but_not_subtracted_from_the_net_flow(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """The aligned net-flow is the origin-side reading, matching a
-        lossless novomodelo line -- not ``intercambio_origem_MW - perdas_MW``."""
+        """The net flow is the origin-side reading, matching a lossless
+        novomodelo line -- not ``intercambio_origem_MW - perdas_MW``."""
         id_map = _decomp_id_map_three_subsystems()
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
         self._patch_interc(
             monkeypatch,
             _dec_oper_interc_frame(de=1, para=2, origem_mw=200.0, perdas_mw=12.0),
         )
 
-        result, _unresolved = _interc_side(tmp_path, output_dir, id_map)
+        flows, _unresolved = _interc_side(tmp_path, [_deck(0, 1, 2)], id_map)
 
-        assert result["net_flow_mw"].to_list() == [200.0]
+        assert flows == {(0, 0): 200.0}
 
     def test_a_code_less_endpoint_with_an_unknown_name_is_unresolved(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -336,30 +242,22 @@ class TestIntercSide:
         """A null code whose name is no bus's is reported with the ``-1``
         stand-in, never raised."""
         id_map = _decomp_id_map_three_subsystems()
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
         frame = _dec_oper_interc_frame(de=None, para=2, origem_mw=50.0).with_columns(
             pl.lit("XX").alias("nome_submercado_de")
         )
         self._patch_interc(monkeypatch, frame)
 
-        result, unresolved = _interc_side(tmp_path, output_dir, id_map)
+        flows, unresolved = _interc_side(tmp_path, [_deck(0, 1, 2)], id_map)
 
-        assert result.is_empty()
+        assert flows == {}
         assert unresolved == [(-1, 2)]
 
-    def test_both_directions_of_one_interface_net_to_a_single_row(
+    def test_both_directions_of_one_interface_net_to_a_single_value(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """Regression: the source model reports every physical interface as
-        two corridor rows, one per direction (both ``SE -> S`` and
-        ``S -> SE``). Both align onto the same direct novomodelo line leg with
-        opposite sign -- the returned frame must collapse them to a single
-        ``(entity_id, stage_id)`` row (not the duplicate keys that used to
-        fan out ``_line_result_comparisons``'s join into a spurious extra
-        row), and that row's net flow must be the signed sum of the two
-        directions."""
+        """The source model reports every physical interface as two corridors,
+        one per direction; they net to one value per line and stage."""
         id_map = _decomp_id_map_three_subsystems()
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
         frame = pl.concat(
             [
                 _dec_oper_interc_frame(de=1, para=2, origem_mw=250.0),
@@ -368,143 +266,101 @@ class TestIntercSide:
         )
         self._patch_interc(monkeypatch, frame)
 
-        result, unresolved = _interc_side(tmp_path, output_dir, id_map)
+        flows, unresolved = _interc_side(tmp_path, [_deck(0, 1, 2)], id_map)
 
         assert unresolved == []
-        assert result.to_dicts() == [
-            {"entity_id": 0, "stage_id": 0, "net_flow_mw": 160.0}
-        ]
-
-    def test_both_directions_of_a_transhipment_corridor_net_to_one_row(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """``SE -> IV`` and ``IV -> SE`` net onto the one SE-IV line."""
-        id_map = _decomp_id_map_three_subsystems()
-        transhipment = id_map.transhipment_bus_id
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, transhipment)])
-        frame = pl.concat(
-            [
-                _dec_oper_interc_frame(de=1, para=None, origem_mw=180.0),
-                _dec_oper_interc_frame(de=None, para=1, origem_mw=70.0),
-            ]
-        )
-        self._patch_interc(monkeypatch, frame)
-
-        result, unresolved = _interc_side(tmp_path, output_dir, id_map)
-
-        assert unresolved == []
-        assert result.to_dicts() == [
-            {"entity_id": 0, "stage_id": 0, "net_flow_mw": 110.0}
-        ]
-
-
-class TestLineEntityNames:
-    """Display name per novomodelo line id for the Network tab."""
-
-    def test_uses_the_name_from_line_meta_when_present(self) -> None:
-        id_map = _decomp_id_map_three_subsystems()
-        line_meta = [_line_entry(0, 1, 2, name="SE-S")]
-
-        names = _line_entity_names(line_meta, id_map)
-
-        assert names == {0: "SE-S"}
-
-    def test_falls_back_to_a_bus_name_pair_label_when_name_is_absent(self) -> None:
-        id_map = _decomp_id_map_three_subsystems()
-        line_meta = [_line_entry(0, 1, 2)]  # no "name" key
-
-        names = _line_entity_names(line_meta, id_map)
-
-        assert names == {0: "SE<->S"}
-
-    def test_falls_back_to_a_line_id_label_when_the_bus_ids_are_unresolvable(
-        self,
-    ) -> None:
-        id_map = _decomp_id_map_three_subsystems()
-        line_meta = [_line_entry(0, 1, 77)]  # bus id 77 is not declared
-
-        names = _line_entity_names(line_meta, id_map)
-
-        assert names == {0: "line_0"}
+        assert flows == {(0, 0): 160.0}
 
 
 class TestLineResultComparisons:
-    """Corridor-aligned line ``ResultComparison`` rows, joining
-    the DECOMP net-flow onto Novomodelo's per-line simulation means."""
+    """Line ``ResultComparison`` rows of the paired lines, and the values of the
+    lines only one side has."""
 
-    def test_missing_source_interchange_table_is_noted_and_degrades_to_empty(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    def _patch(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        interc: pl.DataFrame,
+        case_flows: dict[int, float],
+    ) -> None:
+        monkeypatch.setattr(
+            "novomodelo_bridge.comparators.decomp.results.read_dec_oper_interc",
+            lambda *_args, **_kwargs: interc,
+        )
+        frame = pl.DataFrame(
+            {
+                "entity_id": list(case_flows),
+                "stage_id": [0] * len(case_flows),
+                "net_flow_mw": list(case_flows.values()),
+            }
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.comparators.decomp.results.novomodelo_readers."
+            "read_novomodelo_line_means",
+            lambda *_args, **_kwargs: frame,
+        )
+
+    @pytest.mark.parametrize(
+        ("error", "code", "title"),
+        [
+            (
+                FileNotFoundError("dec_oper_interc.csv not found"),
+                "report-file-missing",
+                "dec_oper_interc.csv not found",
+            ),
+            (
+                ValueError("dec_oper_interc.csv parsed empty"),
+                "report-file-unreadable",
+                "dec_oper_interc.csv could not be read",
+            ),
+        ],
+    )
+    def test_an_unusable_interchange_table_keeps_only_the_case_only_lines(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        error: Exception,
+        code: str,
+        title: str,
     ) -> None:
         id_map = _decomp_id_map_three_subsystems()
+        self._patch(monkeypatch, interc=pl.DataFrame(), case_flows={0: 240.0, 4: 12.0})
 
         def _boom(*_args: object, **_kwargs: object) -> pl.DataFrame:
-            raise FileNotFoundError("dec_oper_interc.csv not found")
+            raise error
 
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.read_dec_oper_interc", _boom
         )
+        lines = _lines([_deck(0, 1, 2)], [_deck(0, 1, 2), _deck(4, 2, 3, "S-NE")])
 
         with dx.collect() as collected:
-            results, unresolved = _line_result_comparisons(
-                tmp_path, tmp_path, id_map, []
+            results, lone, unresolved = _line_result_comparisons(
+                tmp_path, tmp_path, id_map, lines
             )
 
         assert results == []
         assert unresolved == []
-        assert [(d.code, d.title) for d in collected] == [
-            ("report-file-missing", "dec_oper_interc.csv not found")
-        ]
-
-    def test_unreadable_source_interchange_table_is_reported_and_degrades_to_empty(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        id_map = _decomp_id_map_three_subsystems()
-
-        def _boom(*_args: object, **_kwargs: object) -> pl.DataFrame:
-            raise ValueError("dec_oper_interc.csv parsed empty")
-
-        monkeypatch.setattr(
-            "novomodelo_bridge.comparators.decomp.results.read_dec_oper_interc", _boom
-        )
-
-        with dx.collect() as collected:
-            results, unresolved = _line_result_comparisons(
-                tmp_path, tmp_path, id_map, []
-            )
-
-        assert results == []
-        assert unresolved == []
-        assert [(d.code, d.title) for d in collected] == [
-            ("report-file-unreadable", "dec_oper_interc.csv could not be read")
-        ]
+        assert lone == [SideValue("line", 4, "S-NE", 0, "net_flow_mw", COMPARED, 12.0)]
+        assert [(d.code, d.title) for d in collected] == [(code, title)]
 
     def test_joins_source_and_novomodelo_into_result_comparison_rows(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         id_map = _decomp_id_map_three_subsystems()
-        line_meta = [_line_entry(0, 1, 2, name="SE-S")]
-        output_dir = _write_lines_json(tmp_path, line_meta)
-        monkeypatch.setattr(
-            "novomodelo_bridge.comparators.decomp.results.read_dec_oper_interc",
-            lambda *_args, **_kwargs: _dec_oper_interc_frame(
-                de=1, para=2, origem_mw=250.0
-            ),
-        )
-        monkeypatch.setattr(
-            "novomodelo_bridge.comparators.decomp.results.novomodelo_readers."
-            "read_novomodelo_line_means",
-            lambda *_args, **_kwargs: pl.DataFrame(
-                {"entity_id": [0], "stage_id": [0], "net_flow_mw": [240.0]}
-            ),
+        self._patch(
+            monkeypatch,
+            interc=_dec_oper_interc_frame(de=1, para=2, origem_mw=250.0),
+            case_flows={0: 240.0},
         )
 
-        results, unresolved = _line_result_comparisons(
-            tmp_path, output_dir, id_map, line_meta
+        results, lone, unresolved = _line_result_comparisons(
+            tmp_path, tmp_path, id_map, _lines([_deck(0, 1, 2, "SE-S")])
         )
 
         assert unresolved == []
-        assert len(results) == 1
-        row = results[0]
+        assert lone == []
+        [row] = results
         assert row.entity_type == "line"
         assert row.entity_name == "SE-S"
         assert row.novomodelo_id == 0
@@ -512,29 +368,83 @@ class TestLineResultComparisons:
         assert row.variable == "net_flow_mw"
         assert row.newave_value == 250.0
         assert row.novomodelo_value == 240.0
-        # D-SOURCE-TOKEN-adjacent: no single source code covers a line that
-        # may be a shared leg of more than one corridor -- see the module
-        # docstring.
+        # A line joins two subsystems, so no single source code covers it.
         assert row.newave_code == 0
 
-    def test_unresolved_corridors_surface_even_with_no_novomodelo_line_output(
+    def test_a_case_line_declared_the_other_way_compares_in_its_direction(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """NE (code 3) has no realizing line -- reported unresolved even
-        though there is nothing to join against on the Novomodelo side."""
         id_map = _decomp_id_map_three_subsystems()
-        output_dir = _write_lines_json(tmp_path, [_line_entry(0, 1, 2)])
-        monkeypatch.setattr(
-            "novomodelo_bridge.comparators.decomp.results.read_dec_oper_interc",
-            lambda *_args, **_kwargs: _dec_oper_interc_frame(
-                de=1, para=3, origem_mw=90.0
-            ),
+        self._patch(
+            monkeypatch,
+            interc=_dec_oper_interc_frame(de=1, para=2, origem_mw=250.0),
+            case_flows={3: -240.0},
+        )
+        lines = _lines([_deck(0, 1, 2)], [_deck(3, 2, 1)])
+
+        results, lone, _unresolved = _line_result_comparisons(
+            tmp_path, tmp_path, id_map, lines
         )
 
-        results, unresolved = _line_result_comparisons(tmp_path, output_dir, id_map, [])
+        assert lone == []
+        [row] = results
+        assert (row.novomodelo_id, row.newave_value, row.novomodelo_value) == (
+            3,
+            -250.0,
+            -240.0,
+        )
 
-        assert results == []
+    def test_a_line_only_one_side_has_keeps_its_own_flow_under_its_own_id(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        id_map = _decomp_id_map_three_subsystems()
+        self._patch(
+            monkeypatch,
+            interc=pl.concat(
+                [
+                    _dec_oper_interc_frame(de=1, para=2, origem_mw=250.0),
+                    _dec_oper_interc_frame(de=1, para=3, origem_mw=90.0),
+                ]
+            ),
+            case_flows={0: 240.0, 1: 70.0},
+        )
+        # The deck's line 1 (SE-NE) and the case's line 1 (S-NE) share an id.
+        lines = _lines(
+            [_deck(0, 1, 2), _deck(1, 1, 3, "SE-NE")],
+            [_deck(0, 1, 2), _deck(1, 2, 3, "S-NE")],
+        )
+
+        results, lone, unresolved = _line_result_comparisons(
+            tmp_path, tmp_path, id_map, lines
+        )
+
+        assert unresolved == []
+        assert [row.novomodelo_id for row in results] == [0]
+        assert sorted(lone, key=lambda value: value.side) == [
+            SideValue("line", 1, "S-NE", 0, "net_flow_mw", COMPARED, 70.0),
+            SideValue("line", 2, "SE-NE", 0, "net_flow_mw", REFERENCE, 90.0),
+        ]
+
+    def test_a_corridor_no_deck_line_joins_is_unresolved(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        id_map = _decomp_id_map_three_subsystems()
+        self._patch(
+            monkeypatch,
+            interc=_dec_oper_interc_frame(de=1, para=3, origem_mw=90.0),
+            case_flows={},
+        )
+
+        results, lone, unresolved = _line_result_comparisons(
+            tmp_path, tmp_path, id_map, _lines([_deck(0, 1, 2)])
+        )
+
+        assert (results, lone) == ([], [])
         assert unresolved == [[1, 3]]
+
+
+def _aligned_se_s_line() -> _AlignedDecompFrames:
+    return _aligned_with_lines(_lines([_deck(0, 1, 2, "SE-S")]))
 
 
 def _patch_network(
@@ -594,7 +504,7 @@ class TestBuildDecompDatasetNetwork:
     def test_line_rows_and_summary_present_with_expected_sources(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        _patch_aligned_frames(monkeypatch, _aligned_fixture())
+        _patch_aligned_frames(monkeypatch, _aligned_se_s_line())
         decomp_dir, novomodelo_output_dir = self._case_dirs(tmp_path)
         _patch_network(
             monkeypatch,
@@ -616,7 +526,7 @@ class TestBuildDecompDatasetNetwork:
     def test_line_percentiles_populate_metadata_when_present(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        _patch_aligned_frames(monkeypatch, _aligned_fixture())
+        _patch_aligned_frames(monkeypatch, _aligned_se_s_line())
         decomp_dir, novomodelo_output_dir = self._case_dirs(tmp_path)
         _patch_network(
             monkeypatch,
@@ -651,7 +561,7 @@ class TestBuildDecompDatasetNetwork:
         """No percentile mock: no ``simulation/exchanges`` partition under
         the case's output dir, so the reader degrades to its own empty
         default and no band is fabricated (deterministic-tree caveat)."""
-        _patch_aligned_frames(monkeypatch, _aligned_fixture())
+        _patch_aligned_frames(monkeypatch, _aligned_se_s_line())
         decomp_dir, novomodelo_output_dir = self._case_dirs(tmp_path)
         _patch_network(
             monkeypatch,
@@ -671,7 +581,7 @@ class TestBuildDecompDatasetNetwork:
     def test_line_bounds_is_polars_with_the_expected_columns(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        _patch_aligned_frames(monkeypatch, _aligned_fixture())
+        _patch_aligned_frames(monkeypatch, _aligned_se_s_line())
         decomp_dir, novomodelo_output_dir = self._case_dirs(tmp_path)
         _patch_network(
             monkeypatch,
@@ -694,7 +604,7 @@ class TestBuildDecompDatasetNetwork:
     def test_line_meta_has_the_nested_capacity_shape(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        _patch_aligned_frames(monkeypatch, _aligned_fixture())
+        _patch_aligned_frames(monkeypatch, _aligned_se_s_line())
         decomp_dir, novomodelo_output_dir = self._case_dirs(tmp_path)
         _patch_network(
             monkeypatch,
@@ -717,7 +627,7 @@ class TestBuildDecompDatasetNetwork:
     def test_network_tab_renders_in_the_html_report(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        _patch_aligned_frames(monkeypatch, _aligned_fixture())
+        _patch_aligned_frames(monkeypatch, _aligned_se_s_line())
         decomp_dir, novomodelo_output_dir = self._case_dirs(tmp_path)
         _patch_network(
             monkeypatch,
@@ -735,10 +645,10 @@ class TestBuildDecompDatasetNetwork:
         assert "No line interchange data available." not in html
         assert "Plotly.newPlot" in html
 
-    def test_unresolved_corridors_surface_in_unmapped_line(
+    def test_unresolved_corridors_are_reported(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        _patch_aligned_frames(monkeypatch, _aligned_fixture())
+        _patch_aligned_frames(monkeypatch, _aligned_se_s_line())
         decomp_dir, novomodelo_output_dir = self._case_dirs(tmp_path)
         # NE (code 3) has no realizing line in this case's lines.json.
         _patch_network(
@@ -750,8 +660,13 @@ class TestBuildDecompDatasetNetwork:
             ),
         )
 
-        dataset = build_decomp_dataset(decomp_dir, novomodelo_output_dir)
+        with dx.collect() as collected:
+            dataset = build_decomp_dataset(decomp_dir, novomodelo_output_dir)
 
-        assert _unmapped_codes(dataset, "line") == [[1, 3]]
+        [finding] = [
+            d for d in collected if d.code == "decomp-result-entity-unresolved"
+        ]
+        assert finding.table is not None
+        assert ["line", "1 -> 3"] in finding.table.rows
         line_rows = dataset.tidy.filter(pl.col("entity_type") == "line")
         assert line_rows.is_empty()

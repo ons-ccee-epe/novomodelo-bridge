@@ -35,7 +35,7 @@ from novomodelo_bridge.core.compared_horizon import ComparedHorizon, compared_ho
 from novomodelo_bridge.core.tolerances import is_effectively_infinite
 from novomodelo_bridge.newave.horizon import StudyHorizon
 from tests.conftest import (
-    empty_newave_alignment,
+    empty_alignment,
     finished_run,
     generic_constraint_echo,
     plotly_payloads,
@@ -622,7 +622,7 @@ class TestCompareVerdictExitCodes:
         )
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
-            lambda *_a: empty_newave_alignment(),
+            lambda *_a: empty_alignment(),
         )
 
     def test_verdict_results_exit_zero_stdout(
@@ -700,7 +700,7 @@ def _fake_results_dataset() -> ComparisonDataset:
 def _fake_decomp_dataset() -> ComparisonDataset:
     """Adds the ``metadata["unmapped"]`` key ``decomp_dataset_summary`` reads."""
     dataset = _fake_results_dataset()
-    dataset.metadata["unmapped"] = {"hydro": [], "thermal": [], "bus": []}
+    dataset.metadata["unmapped"] = []
     return dataset
 
 
@@ -736,6 +736,10 @@ class TestCompareDiagnosticsWiring:
                     Path("decomp"), id_map=DecompIdMap(bus_codes=(), bus_names=())
                 )
             ),
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.comparators.decomp.results.align_case_entities",
+            lambda *_a: empty_alignment(),
         )
 
     @staticmethod
@@ -959,7 +963,7 @@ class TestCompareHydrosProductivity:
             }
         )
         hydros = [CodedEntity(1, "TEST")]
-        results, _ = _compare_hydros(
+        results, _, _ = _compare_hydros(
             nw_hydro,
             novomodelo_hydro,
             align_by_code("hydro", hydros, hydros),
@@ -1002,7 +1006,7 @@ def test_qincruh_is_compared_with_the_incremental_not_the_total_inflow() -> None
     )
 
     hydros = [CodedEntity(1, "TEST")]
-    [row], _ = _compare_hydros(
+    [row], _, _ = _compare_hydros(
         nw_hydro,
         novomodelo_hydro,
         align_by_code("hydro", hydros, hydros),
@@ -1789,7 +1793,7 @@ class TestCompareResultsReturnsDataset:
 
         out = compare_results(
             case=case,
-            aligned=empty_newave_alignment(),
+            aligned=empty_alignment(),
             novomodelo_output_dir=tmp_path,
             tolerance=0.05,
         )
@@ -1862,7 +1866,7 @@ class TestCompareResultsReturnsDataset:
 
         out = compare_results(
             case=case,
-            aligned=empty_newave_alignment(),
+            aligned=empty_alignment(),
             novomodelo_output_dir=tmp_path,
             tolerance=0.05,
         )
@@ -1937,7 +1941,7 @@ class TestCompareResultsReturnsDataset:
 
         compare_results(
             case=case,
-            aligned=empty_newave_alignment(),
+            aligned=empty_alignment(),
             novomodelo_output_dir=tmp_path,
             tolerance=0.05,
         )
@@ -1973,7 +1977,7 @@ class TestCompareResultsReturnsDataset:
         with dx.collect() as collected:
             compare_results(
                 case=case,
-                aligned=empty_newave_alignment(),
+                aligned=empty_alignment(),
                 novomodelo_output_dir=tmp_path,
                 tolerance=0.05,
             )
@@ -2021,7 +2025,7 @@ class TestCompareResultsReturnsDataset:
 
         dataset = compare_results(
             case=case,
-            aligned=empty_newave_alignment(),
+            aligned=empty_alignment(),
             novomodelo_output_dir=tmp_path,
             tolerance=0.05,
         )

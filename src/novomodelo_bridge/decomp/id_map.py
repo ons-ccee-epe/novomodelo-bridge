@@ -5,16 +5,13 @@ plus the fictitious accounting one), each under its own code, and one
 converter-created transhipment bus (the implicit exchange node the deck
 references only by name in ``IA`` records) under
 :data:`~novomodelo_bridge.core.transhipment_bus.TRANSHIPMENT_BUS_ID`.
-Paired with a converted case by name (:meth:`DecompIdMap.with_case_ids`), the
-map answers the ids that case gives these entities instead.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass
 from typing import Protocol
 
-from novomodelo_bridge.core.case_identity import CaseIds
 from novomodelo_bridge.core.coupling_auxiliary import refuse_auxiliary_range_codes
 from novomodelo_bridge.core.errors import FieldParseError, UnsupportedSourceError
 from novomodelo_bridge.core.pandas_utils import as_frame
@@ -53,8 +50,7 @@ class DecompIdMap:
     ``dormant_hydro_codes`` are the dormant plants, a subset of the hydro
     codes. Coupling-only codes are the ``UH`` rows without an initial volume
     that are not dormant, which DECOMP keeps only for the coupling with
-    NEWAVE; they get no id. ``case_ids`` turns each of these ids into the one
-    a converted case gives the entity; by default every id is the case's.
+    NEWAVE; they get no id.
     """
 
     bus_codes: tuple[int, ...]
@@ -63,7 +59,6 @@ class DecompIdMap:
     thermal_codes: tuple[int, ...] = ()
     coupling_only_codes: tuple[int, ...] = ()
     dormant_hydro_codes: tuple[int, ...] = ()
-    case_ids: CaseIds = field(default_factory=CaseIds)
 
     def __post_init__(self) -> None:
         if len(self.bus_codes) != len(self.bus_names):
@@ -180,10 +175,6 @@ class DecompIdMap:
         refuse_auxiliary_range_codes(id_map.hydro_codes, path=_DADGER, field="UH")
         return id_map
 
-    def with_case_ids(self, case_ids: CaseIds) -> DecompIdMap:
-        """The map of the same entities, answering the ids *case_ids* gives them."""
-        return replace(self, case_ids=case_ids)
-
     @property
     def operated_hydro_codes(self) -> tuple[int, ...]:
         """The hydro codes DECOMP operates: every hydro code but the dormant ones."""
@@ -198,14 +189,13 @@ class DecompIdMap:
     def hydro_id(self, code: int) -> int:
         """The id of a converted hydro, operated or dormant."""
         if code in self.hydro_codes:
-            return self.case_ids.hydro(code)
+            return code
         raise KeyError(f"unknown hydro code {code}")
 
     def hydro_code(self, hydro_id: int) -> int:
         """The deck code of a converted hydro id."""
-        code = self.case_ids.deck_hydro(hydro_id)
-        if code is not None and code in self.hydro_codes:
-            return code
+        if hydro_id in self.hydro_codes:
+            return hydro_id
         raise KeyError(f"unknown hydro id {hydro_id}")
 
     @property
@@ -216,14 +206,13 @@ class DecompIdMap:
     def thermal_id(self, code: int) -> int:
         """The id of a ``CT`` thermal."""
         if code in self.thermal_codes:
-            return self.case_ids.thermal(code)
+            return code
         raise KeyError(f"unknown thermal code {code}")
 
     def thermal_code(self, thermal_id: int) -> int:
         """The deck code of a ``CT`` thermal id."""
-        code = self.case_ids.deck_thermal(thermal_id)
-        if code is not None and code in self.thermal_codes:
-            return code
+        if thermal_id in self.thermal_codes:
+            return thermal_id
         raise KeyError(f"unknown thermal id {thermal_id}")
 
     @property
@@ -234,12 +223,12 @@ class DecompIdMap:
     @property
     def transhipment_bus_id(self) -> int:
         """Id of the converter-created transhipment bus."""
-        return self.case_ids.bus(TRANSHIPMENT_BUS_ID)
+        return TRANSHIPMENT_BUS_ID
 
     def bus_id(self, code: int) -> int:
         """The bus id of a declared subsystem."""
         if code in self.bus_codes:
-            return self.case_ids.bus(code)
+            return code
         raise KeyError(f"unknown subsystem code {code}")
 
     @property

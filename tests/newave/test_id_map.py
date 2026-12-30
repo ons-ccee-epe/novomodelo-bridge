@@ -8,7 +8,6 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
-from novomodelo_bridge.core.case_identity import EntityNames, pair_by_name
 from novomodelo_bridge.core.errors import FieldParseError
 from novomodelo_bridge.newave.id_map import NewaveIdMap
 from tests.conftest import make_case, make_nw_files
@@ -63,31 +62,6 @@ class TestNewaveIdMap:
             subsystem_ids=[], hydro_codes=[30, 10, 20], thermal_codes=[]
         )
         assert id_map.all_hydro_codes == [10, 20, 30]
-
-    def test_paired_with_a_case_numbered_by_position_answers_its_ids(self) -> None:
-        deck = NewaveIdMap(
-            subsystem_ids=[11, 1, 2], hydro_codes=[275, 6], thermal_codes=[86]
-        )
-        ids = pair_by_name(
-            EntityNames(
-                hydros={6: "FURNAS", 275: "TUCURUI"},
-                thermals={86: "ST.CRUZ NOVA"},
-                buses={1: "SUDESTE", 2: "SUL", 11: "NOFICT1"},
-            ),
-            EntityNames(
-                hydros={0: "FURNAS", 1: "TUCURUI"},
-                thermals={0: "ST.CRUZ NOVA"},
-                buses={0: "SUDESTE", 1: "SUL", 2: "NOFICT1"},
-            ),
-        )
-
-        id_map = deck.with_case_ids(ids)
-
-        assert [id_map.hydro_id(code) for code in (6, 275)] == [0, 1]
-        assert id_map.thermal_id(86) == 0
-        assert [id_map.bus_id(code) for code in (1, 2, 11)] == [0, 1, 2]
-        assert id_map.all_hydro_codes == [6, 275]
-        assert id_map.all_bus_ids == [1, 2, 11]
 
     def test_deterministic_regardless_of_input_order(self) -> None:
         a = NewaveIdMap(subsystem_ids=[2, 1, 3], hydro_codes=[], thermal_codes=[])

@@ -1119,7 +1119,7 @@ class TestPerBusOneSided:
             [_one_sided_value("compared", 4, 2.0, bus=2)],
         )
 
-        assert out == {"SUL": {"nw": {0: 0.0}, "cb": {0: 2.0}, "ids": {4}}}
+        assert out == {"SUL": {"nw": {}, "cb": {0: 2.0}, "ids": {4}}}
 
     @pytest.mark.parametrize("bus", [None, 9])
     def test_a_plant_with_no_real_bus_reaches_none(self, bus: int | None) -> None:

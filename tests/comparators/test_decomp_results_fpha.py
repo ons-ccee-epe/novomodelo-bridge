@@ -118,7 +118,7 @@ def _patch_comparison(
 
 
 class TestBuildDecompDatasetOperatingPoints:
-    def test_the_comparison_receives_the_runs_and_the_plant_names(
+    def test_the_comparison_receives_the_runs_and_the_plant_alignment(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         _patch_aligned_frames(monkeypatch, _aligned_fixture())
@@ -127,9 +127,9 @@ class TestBuildDecompDatasetOperatingPoints:
 
         build_decomp_dataset(decomp_dir, novomodelo_dir)
 
-        ((source, _case, _id_map, novomodelo, _probabilities, names),) = calls
+        ((source, _case, hydros, novomodelo, _probabilities),) = calls
         assert (source, novomodelo) == (decomp_dir, novomodelo_dir)
-        assert names == _aligned_fixture().hydro_names
+        assert hydros == _aligned_fixture().alignment.hydros
 
     def test_no_comparison_leaves_every_section_out(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

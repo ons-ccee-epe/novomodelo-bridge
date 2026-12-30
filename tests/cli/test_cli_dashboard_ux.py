@@ -337,7 +337,7 @@ class TestDashboardJson:
         assert document["summary"]["inflow_indicators"].endswith(
             "dashboard_inflow_indicators.parquet"
         )
-        assert document["schema_version"] == 2
+        assert document["schema_version"] == 3
         assert document["diagnostics"] == []
 
     def test_dashboard_json_suppresses_status_lines(

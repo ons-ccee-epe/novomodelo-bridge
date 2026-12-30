@@ -376,7 +376,7 @@ def test_incremental_inflow_is_compared_with_qincruh() -> None:
     )
     hydros = [CodedEntity(1, "TEST")]
 
-    results, _ = _compare_hydros(
+    results, _, _ = _compare_hydros(
         nw_hydro,
         novomodelo_hydro,
         align_by_code("hydro", hydros, hydros),
@@ -401,7 +401,7 @@ def test_the_storage_of_a_plant_only_newave_has_is_useful_storage_plus_minimum()
         }
     )
 
-    results, one_sided = _compare_hydros(
+    results, one_sided, _ = _compare_hydros(
         nw_hydro,
         pl.DataFrame(),
         align_by_code("hydro", [CodedEntity(66, "ITAIPU")], []),

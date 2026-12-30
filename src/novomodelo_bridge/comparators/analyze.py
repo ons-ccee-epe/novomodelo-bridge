@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, cast
 
@@ -395,6 +396,7 @@ def build_results_dataset(
     tolerance: float,
     *,
     one_sided: Sequence[SideValue] = (),
+    unmatched: Sequence[SideValue] = (),
 ) -> ComparisonDataset:
     """Assemble the full canonical dataset for the results subcommand.
 
@@ -417,6 +419,8 @@ def build_results_dataset(
         one_sided: The values of the entities only one side has. They reach the
             tidy frame and ``render``; the summary and ``metadata`` are computed
             from *results* alone.
+        unmatched: The values of paired entities that one side lacks. They reach
+            ``render`` alone, where the aggregate charts add them to their side.
 
     Returns:
         A validated :class:`ComparisonDataset` whose ``metadata`` holds
@@ -453,6 +457,7 @@ def build_results_dataset(
         # take ``list[ResultComparison]`` directly.
         results=list(results),
         one_sided=list(one_sided),
+        unmatched=list(unmatched),
         nw_costs=pct.nw_costs,
         novomodelo_costs=pct.novomodelo_costs,
         gnl_delivered=pct.gnl_delivered,
@@ -790,12 +795,24 @@ def _bus_name_lookups(
     return bus_id_to_name, hydro_to_bus
 
 
+def _renumbered_buses(
+    bus_id_to_name: Mapping[int, str], one_sided: Sequence[SideValue]
+) -> frozenset[int]:
+    """The buses only one side has whose name another bus holds, such as a
+    renumbered bus: they get no panel."""
+    lone = {v.entity_id: v.entity_name for v in one_sided if v.entity_type == "bus"}
+    names = {**lone, **bus_id_to_name}
+    holders = Counter(name.upper() for name in names.values())
+    return frozenset(code for code in lone if holders[names[code].upper()] > 1)
+
+
 def per_bus_sums_from_results(
     results: Sequence[ResultComparison],
     variable: str,
     hydro_meta: dict[int, dict[str, object]],
     bus_meta: dict[int, dict[str, object]],
     one_sided: Sequence[SideValue] = (),
+    unmatched: Sequence[SideValue] = (),
 ) -> dict[str, dict[str, object]]:
     """Roll hydro ``ResultComparison`` rows up to per-(bus, stage) sums.
 
@@ -809,7 +826,8 @@ def per_bus_sums_from_results(
     ``str(bus_id)``) and upper-cased, and the fictitious buses ``NOFICT1/2/3``
     are dropped. Surviving rows accumulate ``newave_value`` / ``novomodelo_value``
     into their ``(bus, stage)`` bucket and add ``novomodelo_id`` to the bus's id
-    set.
+    set. A bus only one side has whose name another bus holds gets no entry
+    (:func:`_renumbered_buses`).
 
     Args:
         results: The comparison rows; consumed verbatim (read-only).
@@ -821,61 +839,61 @@ def per_bus_sums_from_results(
             read-only.
         one_sided: The values of the plants only one side has. Each adds to
             its own side at ``SideValue.bus``, not at a ``hydro_meta`` bus,
-            which only the compared side has; one with no bus is left out.
+            which only the compared side has; one with no bus is left out. The
+            values of the buses only one side has tell which get no entry.
+        unmatched: The values of paired plants that one side lacks. Each adds
+            to its side at the plant's ``hydro_meta`` bus, as the pair's rows.
 
     Returns:
         A dict keyed by upper-cased ``bus_name``; each value is a dict with
         ``"nw"`` (``dict[int, float]``), ``"cb"`` (``dict[int, float]``) and
-        ``"ids"`` (``set[int]``). Empty when no row maps to a non-fictitious bus.
+        ``"ids"`` (``set[int]``). A side with no value at a bus has an empty
+        dict. Empty when no row maps to a non-fictitious bus.
     """
     bus_id_to_name, hydro_to_bus = _bus_name_lookups(hydro_meta, bus_meta)
 
-    # (bus, plant, stage, reference value, compared value)
+    no_panel = _renumbered_buses(bus_id_to_name, one_sided)
+
+    # (bus, plant, stage, side, value)
     rows = [
-        (
-            hydro_to_bus.get(r.novomodelo_id),
-            r.novomodelo_id,
-            r.stage,
-            r.newave_value,
-            r.novomodelo_value,
-        )
+        (hydro_to_bus.get(r.novomodelo_id), r.novomodelo_id, r.stage, side, value)
         for r in results
         if r.entity_type == "hydro" and r.variable == variable
+        for side, value in (
+            (REFERENCE, r.newave_value),
+            (COMPARED, r.novomodelo_value),
+        )
     ]
     rows += [
-        (
-            v.bus,
-            v.entity_id,
-            v.stage,
-            v.value if v.side == REFERENCE else 0.0,
-            v.value if v.side == COMPARED else 0.0,
-        )
+        (v.bus, v.entity_id, v.stage, v.side, v.value)
         for v in one_sided
         if v.entity_type == "hydro" and v.variable == variable
     ]
+    rows += [
+        (hydro_to_bus.get(v.entity_id), v.entity_id, v.stage, v.side, v.value)
+        for v in unmatched
+        if v.entity_type == "hydro" and v.variable == variable
+    ]
 
-    per_bus_nw: dict[str, dict[int, float]] = {}
-    per_bus_cb: dict[str, dict[int, float]] = {}
+    per_side: dict[str, dict[str, dict[int, float]]] = {REFERENCE: {}, COMPARED: {}}
     per_bus_ids: dict[str, set[int]] = {}
-    for bus_id, entity_id, stage, reference, compared in rows:
-        if bus_id is None:
+    for bus_id, entity_id, stage, side, value in rows:
+        if bus_id is None or bus_id in no_panel:
             continue
         bus_name = bus_id_to_name.get(bus_id, str(bus_id)).upper()
         if bus_name in _FICTITIOUS_BUSES:
             continue
-        per_bus_nw.setdefault(bus_name, {})
-        per_bus_cb.setdefault(bus_name, {})
-        per_bus_nw[bus_name][stage] = per_bus_nw[bus_name].get(stage, 0.0) + reference
-        per_bus_cb[bus_name][stage] = per_bus_cb[bus_name].get(stage, 0.0) + compared
+        stage_sums = per_side[side].setdefault(bus_name, {})
+        stage_sums[stage] = stage_sums.get(stage, 0.0) + value
         per_bus_ids.setdefault(bus_name, set()).add(entity_id)
 
     return {
         bus_name: {
-            "nw": per_bus_nw[bus_name],
-            "cb": per_bus_cb[bus_name],
-            "ids": per_bus_ids.get(bus_name, set()),
+            "nw": per_side[REFERENCE].get(bus_name, {}),
+            "cb": per_side[COMPARED].get(bus_name, {}),
+            "ids": ids,
         }
-        for bus_name in per_bus_nw
+        for bus_name, ids in per_bus_ids.items()
     }
 
 
@@ -905,9 +923,11 @@ def per_bus_sums_from_frame(
             :func:`_bus_name_lookups`).
         bus_meta: Per-bus metadata carrying ``name`` and ``has_load``;
             read-only.
-        one_sided: The one-sided values of the side *df* holds. One with a bus
-            replaces that plant's row of *df* for that stage, so a plant in
-            both counts once, at ``SideValue.bus``.
+        one_sided: The one-sided values of the side *df* holds, and those of
+            the buses of either side. A plant's value with a bus replaces that
+            plant's row of *df* for that stage, so a plant in both counts once,
+            at ``SideValue.bus``. A bus only one side has whose name another
+            bus holds gets no entry (:func:`_renumbered_buses`).
 
     Returns:
         A dict keyed by upper-cased ``bus_name``; each value is a dict with
@@ -926,6 +946,7 @@ def per_bus_sums_from_frame(
         return {}
 
     bus_id_to_name, hydro_to_bus = _bus_name_lookups(hydro_meta, bus_meta)
+    no_panel = _renumbered_buses(bus_id_to_name, one_sided)
 
     replaced = {(v.entity_id, v.stage) for v in own_bus}
     rows = [
@@ -943,7 +964,7 @@ def per_bus_sums_from_frame(
     per_bus_sum: dict[str, dict[int, float]] = {}
     per_bus_ids: dict[str, set[int]] = {}
     for bus_id, eid, sid, val in rows:
-        if bus_id is None:
+        if bus_id is None or bus_id in no_panel:
             continue
         bus_name = bus_id_to_name.get(bus_id, str(bus_id)).upper()
         if bus_name in _FICTITIOUS_BUSES:
@@ -1793,6 +1814,30 @@ def one_sided_fpha_metrics(
         ],
         schema={**FPHA_METRICS_SCHEMA, "side": pl.Utf8},
     )
+
+
+def one_sided_plant_metrics(
+    plants: Alignment, reference_planes: pl.DataFrame, compared_planes: pl.DataFrame
+) -> list[pl.DataFrame]:
+    """The :func:`one_sided_fpha_metrics` rows of the plants only one side has.
+
+    Each planes frame holds one ``(code, stage)`` row per plane its side fitted.
+    """
+    frames = []
+    for side, lone, planes in (
+        (REFERENCE, plants.only_in_reference, reference_planes),
+        (COMPARED, plants.only_in_compared, compared_planes),
+    ):
+        names = {plant.code: plant.name for plant in lone}
+        counts = {
+            (int(code), int(stage)): int(count)
+            for code, stage, count in planes.filter(pl.col("code").is_in(list(names)))
+            .group_by("code", "stage")
+            .len()
+            .iter_rows()
+        }
+        frames.append(one_sided_fpha_metrics(counts, names, side))
+    return frames
 
 
 def fpha_metric_summary(metrics: pl.DataFrame) -> pl.DataFrame:

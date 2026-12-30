@@ -14,6 +14,7 @@ from novomodelo_bridge.comparators.charts._shared import (
     _REAL_SUBMARKET_ORDER,
     _aggregate_percentile_traces,
     mark_transition,
+    show_each_legend_group_once,
     side_line,
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
@@ -131,6 +132,7 @@ def hydro_per_bus_chart(
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None = None,
     one_sided: Sequence[SideValue] = (),
+    unmatched: Sequence[SideValue] = (),
 ) -> str:
     """Per-bus faceted hydro comparison for *variable*.
 
@@ -144,23 +146,16 @@ def hydro_per_bus_chart(
     Returns a short ``<p>`` fallback when the variable is absent on
     both sides or no plants can be mapped to buses.
     """
-    paired = any(r.entity_type == "hydro" and r.variable == variable for r in results)
-    sides = (
-        {REFERENCE, COMPARED}
-        if paired
-        else {
-            v.side
-            for v in one_sided
-            if v.entity_type == "hydro" and v.variable == variable
-        }
-    )
-    if not sides:
+    if not any(
+        row.entity_type == "hydro" and row.variable == variable
+        for row in (*results, *one_sided, *unmatched)
+    ):
         return f"<p>No hydro {variable} data.</p>"
 
     # Per-(bus, stage) the source model/Novomodelo sums (analyze owns the roll-up; the
     # bus-name resolution and NOFICT skip live there).
     per_bus = analyze.per_bus_sums_from_results(
-        results, variable, hydro_meta, bus_meta, one_sided
+        results, variable, hydro_meta, bus_meta, one_sided, unmatched
     )
     per_bus_nw: dict[str, dict[int, float]] = {
         bus_name: cast("dict[int, float]", agg["nw"])
@@ -174,11 +169,11 @@ def hydro_per_bus_chart(
         bus_name: cast("set[int]", agg["ids"]) for bus_name, agg in per_bus.items()
     }
 
-    if not per_bus_nw:
+    if not per_bus:
         return f"<p>No hydro {variable} data mapped to buses.</p>"
 
     # Real submarkets only, fixed order for a clean 2x2 (fictitious buses excluded).
-    ordered = [b for b in _REAL_SUBMARKET_ORDER if b in per_bus_nw]
+    ordered = [b for b in _REAL_SUBMARKET_ORDER if b in per_bus]
 
     # Build aggregate-percentile lookups per bus (sum of plant p10/p90).
     per_bus_pct = analyze.per_bus_band_from_pct(pct_df, variable, per_bus_ids)
@@ -189,14 +184,11 @@ def hydro_per_bus_chart(
 
     traces: list[dict] = []
     layout: dict = {"title": title}
-    first = True
 
     for idx, bus_name in enumerate(ordered):
-        stages = sorted(set(per_bus_nw[bus_name]) | set(per_bus_cb[bus_name]))
-        nw = [per_bus_nw[bus_name].get(s, 0.0) for s in stages]
-        cb = [per_bus_cb[bus_name].get(s, 0.0) for s in stages]
-        if not stages:
-            continue
+        nw_map = per_bus_nw[bus_name]
+        cb_map = per_bus_cb[bus_name]
+        stages = sorted(set(nw_map) | set(cb_map))
 
         panel = panels[idx]
         row_i = panel.row
@@ -234,15 +226,14 @@ def hydro_per_bus_chart(
                     "xaxis": xa,
                     "yaxis": ya,
                     "legendgroup": "band",
-                    "showlegend": first,
                 }
             )
 
-        if REFERENCE in sides:
+        if nw_map:
             traces.append(
                 {
                     "x": stages,
-                    "y": nw,
+                    "y": [nw_map.get(s) for s in stages],
                     "name": reference_label,
                     "type": "scatter",
                     "mode": "lines",
@@ -250,14 +241,13 @@ def hydro_per_bus_chart(
                     "xaxis": xa,
                     "yaxis": ya,
                     "legendgroup": "nw",
-                    "showlegend": first,
                 }
             )
-        if COMPARED in sides:
+        if cb_map:
             traces.append(
                 {
                     "x": stages,
-                    "y": cb,
+                    "y": [cb_map.get(s) for s in stages],
                     "name": f"{names.candidate} Mean",
                     "type": "scatter",
                     "mode": "lines",
@@ -265,11 +255,10 @@ def hydro_per_bus_chart(
                     "xaxis": xa,
                     "yaxis": ya,
                     "legendgroup": "cb",
-                    "showlegend": first,
                 }
             )
-        first = False
 
+    show_each_legend_group_once(traces)
     mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout, height=max(nrows * 300 + 80, 360))
 
@@ -407,14 +396,14 @@ def hydro_slack_per_bus_chart(
         variable,
         hydro_meta,
         bus_meta,
-        [v for v in one_sided if v.side == COMPARED],
+        [v for v in one_sided if v.side == COMPARED or v.entity_type == "bus"],
     )
     nw_agg = analyze.per_bus_sums_from_frame(
         nw_slacks,
         variable,
         hydro_meta,
         bus_meta,
-        [v for v in one_sided if v.side == REFERENCE],
+        [v for v in one_sided if v.side == REFERENCE or v.entity_type == "bus"],
     )
     per_bus_cb = {
         bus_name: cast("dict[int, float]", a["sum"]) for bus_name, a in cb_agg.items()
@@ -438,7 +427,6 @@ def hydro_slack_per_bus_chart(
 
     traces: list[dict] = []
     layout: dict = {"title": title}
-    first = True
 
     for idx, bus_name in enumerate(ordered):
         cb_map = per_bus_cb.get(bus_name, {})
@@ -483,7 +471,6 @@ def hydro_slack_per_bus_chart(
                     "xaxis": xa,
                     "yaxis": ya,
                     "legendgroup": "band",
-                    "showlegend": first,
                 }
             )
 
@@ -491,7 +478,7 @@ def hydro_slack_per_bus_chart(
             traces.append(
                 {
                     "x": stages,
-                    "y": [nw_map.get(s, 0.0) for s in stages],
+                    "y": [nw_map.get(s) for s in stages],
                     "name": reference_label,
                     "type": "scatter",
                     "mode": "lines",
@@ -499,24 +486,23 @@ def hydro_slack_per_bus_chart(
                     "xaxis": xa,
                     "yaxis": ya,
                     "legendgroup": "nw",
-                    "showlegend": first,
                 }
             )
-        traces.append(
-            {
-                "x": stages,
-                "y": [cb_map.get(s, 0.0) for s in stages],
-                "name": f"{names.candidate} Mean",
-                "type": "scatter",
-                "mode": "lines",
-                "line": {"color": COLOR_NOVOMODELO, "width": 2},
-                "xaxis": xa,
-                "yaxis": ya,
-                "legendgroup": "cb",
-                "showlegend": first,
-            }
-        )
-        first = False
+        if cb_map:
+            traces.append(
+                {
+                    "x": stages,
+                    "y": [cb_map.get(s) for s in stages],
+                    "name": f"{names.candidate} Mean",
+                    "type": "scatter",
+                    "mode": "lines",
+                    "line": {"color": COLOR_NOVOMODELO, "width": 2},
+                    "xaxis": xa,
+                    "yaxis": ya,
+                    "legendgroup": "cb",
+                }
+            )
 
+    show_each_legend_group_once(traces)
     mark_transition(layout, transition, names=names)
     return _plotly_div(traces, layout, height=max(nrows * 300 + 80, 360))

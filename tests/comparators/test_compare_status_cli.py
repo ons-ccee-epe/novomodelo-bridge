@@ -24,7 +24,7 @@ from novomodelo_bridge.comparators.dataset import (
     ComparisonDataset,
 )
 from novomodelo_bridge.comparators.model import PercentileData, ResultComparison
-from tests.conftest import empty_newave_alignment, finished_run
+from tests.conftest import empty_alignment, finished_run
 
 
 def _newave_dataset(*, all_close: bool) -> ComparisonDataset:
@@ -84,7 +84,7 @@ def _decomp_dataset(*, all_close: bool) -> ComparisonDataset:
     return ComparisonDataset(
         tidy=tidy,
         summary=summary,
-        metadata={"unmapped": {"hydro": [], "thermal": [], "bus": []}},
+        metadata={"unmapped": []},
     )
 
 
@@ -92,7 +92,7 @@ def _empty_decomp_dataset() -> ComparisonDataset:
     return ComparisonDataset(
         tidy=pl.DataFrame(schema=TIDY_SCHEMA),
         summary=pl.DataFrame(schema=SUMMARY_SCHEMA),
-        metadata={"unmapped": {"hydro": [], "thermal": [], "bus": []}},
+        metadata={"unmapped": []},
     )
 
 
@@ -113,7 +113,7 @@ def _patch_newave_context(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(
         "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
-        lambda *_a: empty_newave_alignment(),
+        lambda *_a: empty_alignment(),
     )
 
 
@@ -160,6 +160,10 @@ def _invoke_decomp(
         "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
         lambda *_args, **_kwargs: dataset,
     )
+    monkeypatch.setattr(
+        "novomodelo_bridge.comparators.decomp.results.align_case_entities",
+        lambda *_a: empty_alignment(),
+    )
     return CliRunner().invoke(
         app,
         [
@@ -190,7 +194,9 @@ class TestCompareNewaveStatusConvergence:
         result = _invoke_newave(tmp_path, monkeypatch, _newave_dataset(all_close=True))
 
         assert result.exit_code == 0
-        assert json.loads(result.stdout)["status"] == "ok"
+        payload = json.loads(result.stdout)
+        assert payload["schema_version"] == 3
+        assert payload["status"] == "ok"
 
     def test_out_of_tolerance_reports_mismatch(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

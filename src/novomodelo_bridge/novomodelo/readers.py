@@ -104,7 +104,7 @@ from novomodelo_bridge.novomodelo.row_layout import (
 from novomodelo_bridge.novomodelo.scenario_weights import UNIFORM, ScenarioWeights
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Iterator
+    from collections.abc import Collection, Iterable, Iterator
 
 _LOG = logging.getLogger(__name__)
 
@@ -962,16 +962,14 @@ def refuse_stale_run_output(
     novomodelo_output_dir: Path,
     case_hydro_ids: Iterable[int] | None = None,
     *,
-    deck_hydro_ids: Callable[[], Iterable[int]] | None = None,
     output: str = "the run output",
 ) -> None:
     """Refuse a run output that holds a hydro id its case does not hold.
 
     *case_hydro_ids* defaults to the plants of the case's ``system/hydros.json``
     (:func:`read_novomodelo_hydros`). A case without a plant has no ids to hold
-    the run to, so the check passes, unless *deck_hydro_ids* is given: it then
-    gives the ids that stand in for the case's, and is called only when the run
-    output holds a hydro. *output* names the run output in the message, as in
+    the run to, so the check passes. *output* names the run output in the
+    message, as in
     :func:`~novomodelo_bridge.core.case_identity.match_output_hydros`.
 
     Raises:
@@ -990,10 +988,6 @@ def refuse_stale_run_output(
             read_novomodelo_output_hydro_ids(novomodelo_output_dir),
             output=output,
         )
-    elif deck_hydro_ids is not None:
-        output_ids = read_novomodelo_output_hydro_ids(novomodelo_output_dir)
-        if output_ids:
-            match_output_hydros(deck_hydro_ids(), output_ids, output=output)
 
 
 # The seven physical columns novomodelo's writer puts in each

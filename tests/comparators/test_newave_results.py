@@ -4,10 +4,13 @@ deck."""
 from __future__ import annotations
 
 from pathlib import Path
+from typing import cast
 
+import pandas as pd
 import polars as pl
 import pytest
 
+from novomodelo_bridge.comparators import report_builder
 from novomodelo_bridge.comparators.analyze import build_results_dataset
 from novomodelo_bridge.comparators.charts import (
     hydro_aggregate_chart,
@@ -19,11 +22,11 @@ from novomodelo_bridge.comparators.charts import (
 from novomodelo_bridge.comparators.code_alignment import (
     Alignment,
     CodedEntity,
+    SystemAlignment,
     align_by_code,
     align_lines,
 )
 from novomodelo_bridge.comparators.model import PercentileData, SideValue
-from novomodelo_bridge.comparators.newave.alignment import NewaveAlignment
 from novomodelo_bridge.comparators.newave.results import (
     _compare_buses,
     _compare_hydros,
@@ -32,6 +35,7 @@ from novomodelo_bridge.comparators.newave.results import (
     _compute_nw_hydro_slacks,
     _EntityMetadata,
     _nwlistop_net_import,
+    _reference_min_storage,
 )
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.summary_counts import footer_counts
@@ -58,7 +62,7 @@ class TestCompareThermals:
             {"entity_id": [1], "stage_id": [0], "generation_mw": [600.0]}
         )
 
-        results, _ = _compare_thermals(nw_thermal, novomodelo_thermal, _thermals(1))
+        results, _, _ = _compare_thermals(nw_thermal, novomodelo_thermal, _thermals(1))
 
         assert [(r.stage, r.newave_value) for r in results] == [
             (0, pytest.approx(626.3))
@@ -78,7 +82,7 @@ class TestCompareThermals:
             {"entity_id": [1, 1], "stage_id": [0, 1], "generation_mw": [100.0, 111.0]}
         )
 
-        results, _ = _compare_thermals(nw_thermal, novomodelo_thermal, _thermals(1))
+        results, _, _ = _compare_thermals(nw_thermal, novomodelo_thermal, _thermals(1))
 
         assert [r.stage for r in results] == [0, 1]
         dataset = build_results_dataset(results, PercentileData(), 0.05)
@@ -102,7 +106,9 @@ class TestCompareThermals:
             [CodedEntity(1, "ANGRA 1", 1), CodedEntity(90, "", 3)],
         )
 
-        results, one_sided = _compare_thermals(nw_thermal, novomodelo_thermal, thermals)
+        results, one_sided, _ = _compare_thermals(
+            nw_thermal, novomodelo_thermal, thermals
+        )
 
         assert [(r.newave_code, r.novomodelo_id) for r in results] == [(1, 1)]
         assert one_sided == [
@@ -143,7 +149,7 @@ class TestCompareHydros:
             {"entity_id": [6], "stage_id": [0], "generation_mw": [900.0]}
         )
 
-        results, one_sided = _compare_hydros(
+        results, one_sided, _ = _compare_hydros(
             _medias_hydro([(6, "GHIDUH", 910.0)]), novomodelo, hydros, {}, {}
         )
 
@@ -155,7 +161,7 @@ class TestCompareHydros:
     def test_a_plant_only_newave_has_gets_absolute_storage_at_its_bus(self) -> None:
         hydros = align_by_code("hydro", [CodedEntity(66, "ITAIPU", 1)], [])
 
-        results, one_sided = _compare_hydros(
+        results, one_sided, _ = _compare_hydros(
             _medias_hydro([(66, "VARMUH", 100.0)]),
             pl.DataFrame(),
             hydros,
@@ -169,7 +175,7 @@ class TestCompareHydros:
     def test_a_plant_without_a_minimum_volume_has_no_storage(self) -> None:
         hydros = align_by_code("hydro", [CodedEntity(66, "ITAIPU", 1)], [])
 
-        _, one_sided = _compare_hydros(
+        _, one_sided, _ = _compare_hydros(
             _medias_hydro([(66, "VARMUH", 100.0), (66, "GHIDUH", 10.0)]),
             pl.DataFrame(),
             hydros,
@@ -191,7 +197,7 @@ class TestCompareHydros:
             }
         )
 
-        results, one_sided = _compare_hydros(
+        results, one_sided, _ = _compare_hydros(
             _medias_hydro([(6, "GHIDUH", 1.0)]), novomodelo, hydros, {}, {}
         )
 
@@ -202,6 +208,29 @@ class TestCompareHydros:
             "storage_final_hm3": ("compared", 500.0, 2),
             "productivity_mw_per_m3s": ("compared", 0.4, 2),
         }
+
+
+class TestReferenceMinStorage:
+    def test_is_the_floor_the_conversion_operates_over(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cadastro = pd.DataFrame(
+            {
+                "tipo_regulacao": ["D", "M", "M"],
+                "volume_referencia": [120.0, 400.0, 0.0],
+                "volume_minimo": [50.0, 80.0, float("nan")],
+                "volume_maximo": [500.0, 800.0, 100.0],
+            },
+            index=[1, 2, 3],
+        )
+        monkeypatch.setattr(
+            "novomodelo_bridge.newave.converters.hydro.read_cadastro",
+            lambda _case: cadastro,
+        )
+
+        floors = _reference_min_storage(cast("NewaveCase", None), [1, 2, 3, 4])
+
+        assert floors == {1: 120.0, 2: 80.0}
 
 
 class TestCompareMediasSlacks:
@@ -221,7 +250,7 @@ class TestCompareMediasSlacks:
             [CodedEntity(6, "FURNAS", 1)],
         )
         no_bus = _buses({}, {})
-        aligned = NewaveAlignment(
+        aligned = SystemAlignment(
             hydros, _thermals(), no_bus, align_lines([], [], no_bus)
         )
         with dx.collect():
@@ -293,7 +322,7 @@ class TestAggregateBandOfOneSidedPlants:
             case = pl.DataFrame(
                 {"entity_id": [1, 3], "stage_id": [0, 0], variable: [100.0, 50.0]}
             )
-            results, one_sided = _compare_thermals(nw, case, entities)
+            results, one_sided, _ = _compare_thermals(nw, case, entities)
             html = thermal_generation_chart(
                 results,
                 _envelope(1, 3, variable=variable, values=[100.0, 50.0]),
@@ -305,7 +334,7 @@ class TestAggregateBandOfOneSidedPlants:
             case = pl.DataFrame(
                 {"entity_id": [1, 3], "stage_id": [0, 0], variable: [100.0, 50.0]}
             )
-            results, one_sided = _compare_hydros(nw, case, entities, {}, {})
+            results, one_sided, _ = _compare_hydros(nw, case, entities, {}, {})
             html = hydro_aggregate_chart(
                 results,
                 variable,
@@ -333,7 +362,7 @@ class TestAggregateBandOfOneSidedPlants:
                     "value": pl.Float64,
                 }
             )
-            results, one_sided = _compare_buses(nw, case, entities, net_import)
+            results, one_sided, _ = _compare_buses(nw, case, entities, net_import)
             html = system_comparison_chart(
                 results,
                 variable,
@@ -348,6 +377,43 @@ class TestAggregateBandOfOneSidedPlants:
         assert drawn["Novomodelo P10"] == [148.0]
         assert drawn["Novomodelo P90"] == [152.0]
         assert drawn["NEWAVE"] == [160.0]
+
+    def test_a_value_newave_lacks_for_a_pair_stays_in_the_compared_mean(
+        self,
+    ) -> None:
+        entities = align_by_code(
+            "hydro",
+            [CodedEntity(1, "PAIR")],
+            [CodedEntity(1, "PAIR"), CodedEntity(3, "CASE ONLY")],
+        )
+        variable = "generation_mw"
+        case = pl.DataFrame(
+            {"entity_id": [1, 3], "stage_id": [0, 0], variable: [100.0, 50.0]}
+        )
+        results, one_sided, unmatched = _compare_hydros(
+            _medias_hydro([(1, "QTUR", 7.0)]), case, entities, {}, {}
+        )
+        dataset = build_results_dataset(
+            results,
+            PercentileData(
+                hydro=_envelope(1, 3, variable=variable, values=[100.0, 50.0])
+            ),
+            0.05,
+            one_sided=one_sided,
+            unmatched=unmatched,
+        )
+
+        html = report_builder.build_comparison_tabs(dataset)["tab-hydro"]
+
+        traces = next(
+            traces
+            for traces, layout in plotly_payloads(html)
+            if layout["title"]["text"] == "Hydro Generation (MW)"
+        )
+        drawn = {trace["name"]: trace["y"] for trace in traces}
+        assert drawn["Novomodelo Mean"] == [150.0]
+        assert drawn["Novomodelo P10"] == [148.0]
+        assert "NEWAVE" not in drawn
 
 
 class TestComputeNwHydroSlacks:
@@ -432,7 +498,7 @@ class TestCompareBusesNetImport:
             }
         )
 
-        results, one_sided = _compare_buses(
+        results, one_sided, _ = _compare_buses(
             nw_system,
             novomodelo_bus,
             _buses({1: "SUDESTE", 11: "NOFICT1"}, {1: "SE", 11: "NOFICT1"}),
@@ -473,7 +539,7 @@ class TestCompareBusesNetImport:
             schema_overrides={"deficit_mw": pl.Float64},
         )
 
-        results, one_sided = _compare_buses(
+        results, one_sided, _ = _compare_buses(
             nw_system,
             novomodelo_bus,
             _buses({1: "SUDESTE", 11: "NOFICT1"}, {1: "SE", 12: "NOVA"}),

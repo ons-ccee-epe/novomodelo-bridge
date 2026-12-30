@@ -21,7 +21,7 @@ from novomodelo_bridge.newave.case import NewaveCase
 from tests.cli.conftest import _run_cli_subprocess
 from tests.conftest import (
     NEWAVE_MINI_DECK,
-    empty_newave_alignment,
+    empty_alignment,
     finished_run_copy,
     stage_chart_payloads,
     study_end_lines,
@@ -451,7 +451,7 @@ def _compare_newave_json(
 
     monkeypatch.setattr(
         "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
-        lambda *_a: empty_newave_alignment(),
+        lambda *_a: empty_alignment(),
     )
     monkeypatch.setattr(
         "novomodelo_bridge.comparators.newave.results.compare_results",

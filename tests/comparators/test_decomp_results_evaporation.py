@@ -15,6 +15,13 @@ from pathlib import Path
 import polars as pl
 import pytest
 
+from novomodelo_bridge.comparators.code_alignment import (
+    COMPARED,
+    REFERENCE,
+    Alignment,
+    CodedEntity,
+    align_by_code,
+)
 from novomodelo_bridge.comparators.decomp.results import (
     _AlignedDecompFrames,
     _evap_side,
@@ -27,15 +34,25 @@ from novomodelo_bridge.comparators.report_builder import build_comparison_report
 from novomodelo_bridge.core import diagnostics as dx
 from novomodelo_bridge.core.diagnostics import Severity
 from novomodelo_bridge.core.units import C_M3S2HM3, HM3_PER_M3S_HOUR, MEAN_MONTH_HOURS
-from novomodelo_bridge.decomp.id_map import DecompIdMap
 from tests.comparators.conftest import (
     _aligned_fixture,
     _extract_tab_content,
     _patch_aligned_frames,
     _patch_shared_case,
     _ree_id_map,
-    _unmapped_codes,
 )
+
+
+def _hydros(
+    reference: tuple[int, ...] = (10, 20), compared: tuple[int, ...] = (10, 20)
+) -> Alignment:
+    names = {10: "A", 20: "B"}
+    return align_by_code(
+        "hydro",
+        [CodedEntity(code, names[code]) for code in reference],
+        [CodedEntity(code, names[code]) for code in compared],
+    )
+
 
 #: The warning every evaporation comparison with paired rows carries.
 _CALENDAR_CONVENTION = "decomp-evaporation-calendar-convention"
@@ -104,11 +121,10 @@ class TestNovomodeloStageHours:
 
 
 def _evap_dec_oper_evap_fixture() -> pl.DataFrame:
-    """One stage (``estagio=1``), two nodes, two plants (codes 10, 20 --
-    matching ``_ree_id_map()``'s hydro codes): the scenario mean is
-    ``1.2 hm³`` for plant 10 and ``2.2 hm³`` for plant 20, deliberately not
-    round numbers so the hm³ -> m³/s conversion is hand-checkable rather than
-    trivially exact."""
+    """One stage (``estagio=1``), two nodes, two plants (codes 10, 20): the
+    scenario mean is ``1.2 hm³`` for plant 10 and ``2.2 hm³`` for plant 20,
+    deliberately not round numbers so the hm³ -> m³/s conversion is
+    hand-checkable rather than trivially exact."""
     return pl.DataFrame(
         {
             "estagio": [1, 1, 1, 1],
@@ -210,15 +226,14 @@ class TestEvaporationResultComparisons:
         _patch_evap_sources(monkeypatch)
 
         with dx.collect() as collected:
-            results, one_sided = _evaporation_result_comparisons(
+            results, one_sided, unmatched = _evaporation_result_comparisons(
                 tmp_path,
                 tmp_path,
                 _evap_aligned_fixture().novomodelo_hydro,
-                _ree_id_map(),
-                {10: "A", 20: "B"},
+                _hydros(),
             )
 
-        assert one_sided == []
+        assert one_sided == unmatched == []
         [convention] = collected
         assert convention.code == _CALENDAR_CONVENTION
         assert convention.severity is Severity.WARNING
@@ -257,16 +272,18 @@ class TestEvaporationResultComparisons:
         )
 
         with dx.collect() as collected:
-            results, one_sided = _evaporation_result_comparisons(
+            results, one_sided, unmatched = _evaporation_result_comparisons(
                 tmp_path,
                 tmp_path,
                 _evap_aligned_fixture().novomodelo_hydro,  # carries ids 10 AND 20
-                _ree_id_map(),
-                {10: "A", 20: "B"},
+                _hydros(),
             )
 
         assert [r.novomodelo_id for r in results] == [10]
-        assert one_sided == [20]
+        assert one_sided == []
+        assert [(v.entity_id, v.side, v.value) for v in unmatched] == [
+            (20, COMPARED, 3.0)
+        ]
         assert [d.code for d in collected] == [
             "evaporation-plant-one-sided",
             _CALENDAR_CONVENTION,
@@ -274,15 +291,10 @@ class TestEvaporationResultComparisons:
         assert collected[0].table is not None
         assert collected[0].table.rows == [[20, "B", "run output"]]
 
-    def test_a_dormant_plant_is_not_one_sided(
+    def test_a_plant_the_alignment_leaves_out_contributes_nothing(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        id_map = DecompIdMap(
-            bus_codes=(1,),
-            bus_names=("SE",),
-            hydro_codes=(10, 20),
-            dormant_hydro_codes=(20,),
-        )
+        """An ``NW`` plant is on neither side of the alignment."""
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.read_dec_oper_evap",
             lambda *_a, **_k: _evap_dec_oper_evap_fixture().filter(
@@ -295,16 +307,47 @@ class TestEvaporationResultComparisons:
         )
 
         with dx.collect() as collected:
-            results, one_sided = _evaporation_result_comparisons(
+            results, one_sided, unmatched = _evaporation_result_comparisons(
                 tmp_path,
                 tmp_path,
                 _evap_aligned_fixture().novomodelo_hydro,
-                id_map,
-                {10: "A", 20: "B"},
+                _hydros((10,), (10,)),
             )
 
         assert [r.novomodelo_id for r in results] == [10]
-        assert one_sided == []
+        assert one_sided == unmatched == []
+        assert [d.code for d in collected] == [_CALENDAR_CONVENTION]
+
+    @pytest.mark.parametrize(
+        ("reference", "compared", "side", "value"),
+        [
+            ((10, 20), (10,), REFERENCE, _hm3_to_m3s(2.2, 168.0)),
+            ((10,), (10, 20), COMPARED, 3.0),
+        ],
+    )
+    def test_a_plant_only_one_side_has_keeps_its_side_values(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        reference: tuple[int, ...],
+        compared: tuple[int, ...],
+        side: str,
+        value: float,
+    ) -> None:
+        _patch_evap_sources(monkeypatch)
+
+        with dx.collect() as collected:
+            results, one_sided, unmatched = _evaporation_result_comparisons(
+                tmp_path,
+                tmp_path,
+                _evap_aligned_fixture().novomodelo_hydro,
+                _hydros(reference, compared),
+            )
+
+        assert [r.novomodelo_id for r in results] == [10]
+        assert [(v.entity_id, v.side) for v in one_sided] == [(20, side)]
+        assert one_sided[0].value == pytest.approx(value)
+        assert unmatched == []
         assert [d.code for d in collected] == [_CALENDAR_CONVENTION]
 
     def test_plant_present_only_on_source_side_excluded_and_counted(
@@ -320,12 +363,12 @@ class TestEvaporationResultComparisons:
         )
 
         with dx.collect() as collected:
-            results, one_sided = _evaporation_result_comparisons(
-                tmp_path, tmp_path, novomodelo_hydro, _ree_id_map(), {10: "A", 20: "B"}
+            results, one_sided, unmatched = _evaporation_result_comparisons(
+                tmp_path, tmp_path, novomodelo_hydro, _hydros()
             )
 
         assert [r.novomodelo_id for r in results] == [10]
-        assert one_sided == [20]
+        assert [(v.entity_id, v.side) for v in unmatched] == [(20, REFERENCE)]
         assert [d.code for d in collected] == [
             "evaporation-plant-one-sided",
             _CALENDAR_CONVENTION,
@@ -338,16 +381,14 @@ class TestEvaporationResultComparisons:
         -- DECOMP may leave the file out of a deck with no evaporating plant,
         so its absence is no finding."""
         with dx.collect() as collected:
-            results, one_sided = _evaporation_result_comparisons(
+            results, one_sided, unmatched = _evaporation_result_comparisons(
                 tmp_path,
                 tmp_path,
                 _evap_aligned_fixture().novomodelo_hydro,
-                _ree_id_map(),
-                {10: "A", 20: "B"},
+                _hydros(),
             )
 
-        assert results == []
-        assert one_sided == []
+        assert results == one_sided == unmatched == []
         assert collected == []
 
     def test_unreadable_source_evaporation_table_is_reported_and_degrades_to_no_rows(
@@ -361,16 +402,14 @@ class TestEvaporationResultComparisons:
         )
 
         with dx.collect() as collected:
-            results, one_sided = _evaporation_result_comparisons(
+            results, one_sided, unmatched = _evaporation_result_comparisons(
                 tmp_path,
                 tmp_path,
                 _evap_aligned_fixture().novomodelo_hydro,
-                _ree_id_map(),
-                {10: "A", 20: "B"},
+                _hydros(),
             )
 
-        assert results == []
-        assert one_sided == []
+        assert results == one_sided == unmatched == []
         assert [(d.code, d.title) for d in collected] == [
             ("report-file-unreadable", "dec_oper_evap.csv could not be read")
         ]
@@ -380,16 +419,14 @@ class TestEvaporationResultComparisons:
     ) -> None:
         _patch_evap_sources(monkeypatch)
 
-        results, one_sided = _evaporation_result_comparisons(
+        results, one_sided, unmatched = _evaporation_result_comparisons(
             tmp_path,
             tmp_path,
             _aligned_fixture().novomodelo_hydro,  # no evaporation_m3s column
-            _ree_id_map(),
-            {10: "A", 20: "B"},
+            _hydros(),
         )
 
-        assert results == []
-        assert one_sided == []
+        assert results == one_sided == unmatched == []
 
     def test_no_stage_hours_available_degrades_to_no_rows(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -406,30 +443,26 @@ class TestEvaporationResultComparisons:
         )
 
         with dx.collect() as collected:
-            results, one_sided = _evaporation_result_comparisons(
+            results, one_sided, unmatched = _evaporation_result_comparisons(
                 tmp_path,
                 tmp_path,
                 _evap_aligned_fixture().novomodelo_hydro,
-                _ree_id_map(),
-                {10: "A", 20: "B"},
+                _hydros(),
             )
 
-        assert results == []
-        assert one_sided == []
+        assert results == one_sided == unmatched == []
         assert collected == []
 
 
 class TestBuildDecompDatasetEvaporation:
     """Fills ``results`` with per-(hydro, stage)
-    ``evaporation_m3s`` rows and ``dataset.metadata["unmapped"]["evaporation"]``."""
+    ``evaporation_m3s`` rows."""
 
-    def test_no_deck_no_evaporation_rows_and_empty_unmapped(
+    def test_no_deck_no_evaporation_rows(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """The shared case's ``id_map`` is a degenerate, empty (but valid)
-        ``DecompIdMap`` against a bare ``tmp_path`` (via
-        ``_patch_aligned_frames``'s default) -> no evaporation rollup, empty
-        ``unmapped["evaporation"]``, no exception."""
+        """A bare ``tmp_path`` deck has no evaporation table: no rows, no
+        exception."""
         _patch_aligned_frames(monkeypatch, _aligned_fixture())
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)
@@ -439,7 +472,6 @@ class TestBuildDecompDatasetEvaporation:
             & (pl.col("variable") == "evaporation_m3s")
         )
         assert evap_rows.is_empty()
-        assert _unmapped_codes(dataset, "evaporation") == []
         build_comparison_report(dataset)  # must not raise
 
     def test_both_sides_present_tidy_carries_evaporation_rows(
@@ -461,12 +493,11 @@ class TestBuildDecompDatasetEvaporation:
         )
         assert set(evap_rows["source"].unique().to_list()) == {"newave", "novomodelo"}
         assert evap_rows.height == 4  # 2 plants * 2 sources
-        assert _unmapped_codes(dataset, "evaporation") == []
 
         summary_vars = set(dataset.summary["variable"].to_list())
         assert "evaporation_m3s" in summary_vars
 
-    def test_one_sided_plant_counted_in_dataset_metadata(
+    def test_a_value_one_side_lacks_for_a_pair_is_kept_as_unmatched(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         _patch_aligned_frames(monkeypatch, _evap_aligned_fixture())
@@ -484,7 +515,11 @@ class TestBuildDecompDatasetEvaporation:
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
-        assert _unmapped_codes(dataset, "evaporation") == [20]
+        assert [
+            (v.entity_id, v.side)
+            for v in dataset.render.unmatched
+            if v.variable == "evaporation_m3s"
+        ] == [(20, COMPARED)]
 
     def test_hydro_plant_detail_tab_carries_evaporation_content(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

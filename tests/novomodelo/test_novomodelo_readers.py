@@ -106,7 +106,7 @@ from novomodelo_bridge.novomodelo.readers import (
     split_plant_row,
     stage_storage_floors,
 )
-from tests.conftest import empty_newave_alignment, finished_run, hydro_with_group
+from tests.conftest import empty_alignment, finished_run, hydro_with_group
 from tests.novomodelo_output_builders import (
     SolvedCaseSpec,
     build_solved_case,
@@ -264,7 +264,7 @@ class TestCliExitCodeTwoOnNovomodeloReadError:
             ),
             patch(
                 "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
-                return_value=empty_newave_alignment(),
+                return_value=empty_alignment(),
             ),
             patch(
                 "novomodelo_bridge.comparators.newave.results.compare_results",

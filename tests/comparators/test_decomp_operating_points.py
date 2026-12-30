@@ -20,6 +20,11 @@ import pandas as pd
 import polars as pl
 import pytest
 
+from novomodelo_bridge.comparators.code_alignment import (
+    Alignment,
+    CodedEntity,
+    align_by_code,
+)
 from novomodelo_bridge.comparators.decomp.operating_points import (
     _plant_hydraulics,
     _source_points,
@@ -239,9 +244,9 @@ def _compare(
     tmp_path: Path,
     case: DecompCase,
     runs: _Runs,
-    names: dict[int, str] | None = None,
     fit_config: dict[str, list[float]] | None = None,
     *,
+    hydros: Alignment | None = None,
     without: str | None = None,
     emptied: str | None = None,
 ):
@@ -286,9 +291,23 @@ def _compare(
     }
     for name, value in patches.items():
         monkeypatch.setattr(f"{readers}.{name}", lambda _d, value=value: value)
-    names = {h: f"P{h}" for h in runs.hydro_ids} if names is None else names
     return compare_operating_points(
-        decomp_dir, case, case.id_map, tmp_path / "novomodelo", pl.DataFrame(), names
+        decomp_dir,
+        case,
+        _hydros(runs.hydro_ids) if hydros is None else hydros,
+        tmp_path / "novomodelo",
+        pl.DataFrame(),
+    )
+
+
+def _hydros(
+    reference: tuple[int, ...], compared: tuple[int, ...] | None = None
+) -> Alignment:
+    compared = reference if compared is None else compared
+    return align_by_code(
+        "hydro",
+        [CodedEntity(code, f"P{code}") for code in reference],
+        [CodedEntity(code, f"P{code}") for code in compared],
     )
 
 
@@ -364,10 +383,9 @@ class TestComparisonInputs:
             compare_operating_points(
                 tmp_path,
                 decomp_mini_case,
-                decomp_mini_case.id_map,
+                _hydros(()),
                 tmp_path,
                 pl.DataFrame(),
-                {},
             )
             is None
         )
@@ -419,10 +437,9 @@ class TestUnavailableSourceReports:
             result = compare_operating_points(
                 tmp_path,
                 decomp_mini_case,
-                decomp_mini_case.id_map,
+                _hydros(()),
                 tmp_path,
                 pl.DataFrame(),
-                {},
             )
             results_side(tmp_path, {})
 
@@ -447,10 +464,9 @@ class TestUnavailableSourceReports:
             result = compare_operating_points(
                 tmp_path,
                 decomp_mini_case,
-                decomp_mini_case.id_map,
+                _hydros(()),
                 tmp_path,
                 pl.DataFrame(),
-                {},
             )
 
         assert result is None
@@ -1065,3 +1081,68 @@ class TestConvertedOnlyHydros:
             assert getattr(base, field.name).equals(getattr(other, field.name)), (
                 field.name
             )
+
+
+class TestPlantsOneSideHas:
+    def test_a_deck_only_plant_keeps_its_own_fit_rows_and_plane_count(
+        self,
+        decomp_mini_case: DecompCase,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        runs = _camargos_runs(decomp_mini_case)
+        camargos, itutinga = runs.hydro_ids
+
+        result = _compare(
+            monkeypatch,
+            tmp_path,
+            decomp_mini_case,
+            runs,
+            hydros=_hydros((camargos, itutinga), (itutinga,)),
+        )
+
+        assert result is not None
+        for frame in (result.split, result.fit_inputs, result.slices):
+            assert camargos in frame["novomodelo_id"].to_list()
+        lone = result.split.filter(pl.col("novomodelo_id") == camargos)
+        assert lone["side"].unique().to_list() == ["reference"]
+        assert lone["plant_name"].unique().to_list() == [f"P{camargos}"]
+        metrics = result.metrics.filter(pl.col("novomodelo_id") == camargos)
+        assert metrics["side"].unique().to_list() == ["reference"]
+        assert metrics["n_planes_newave"].min() > 0
+        assert metrics["n_planes_novomodelo"].null_count() == metrics.height
+        for frame in (result.surface, result.masked_hydro):
+            assert camargos not in frame["novomodelo_id"].to_list()
+
+    def test_a_case_only_plant_keeps_its_own_rows_beside_the_pair(
+        self,
+        decomp_mini_case: DecompCase,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        runs = _camargos_runs(decomp_mini_case)
+        camargos, itutinga = runs.hydro_ids
+        assert runs.novomodelo_planes is not None
+        runs = dataclasses.replace(
+            runs,
+            novomodelo_planes=pl.concat(
+                [runs.novomodelo_planes, _novomodelo_planes(itutinga)]
+            ),
+        )
+
+        result = _compare(
+            monkeypatch,
+            tmp_path,
+            decomp_mini_case,
+            runs,
+            hydros=_hydros((camargos,), (camargos, itutinga)),
+        )
+
+        assert result is not None
+        sides = dict(result.split.select("novomodelo_id", "side").unique().iter_rows())
+        assert sides == {camargos: None, itutinga: "compared"}
+        lone = result.metrics.filter(pl.col("novomodelo_id") == itutinga)
+        assert lone["side"].unique().to_list() == ["compared"]
+        assert lone["n_planes_novomodelo"].to_list() == [2]
+        assert set(result.surface["novomodelo_id"].to_list()) == {camargos}
+        assert itutinga not in result.masked_hydro["novomodelo_id"].to_list()

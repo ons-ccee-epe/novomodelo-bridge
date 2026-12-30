@@ -28,14 +28,29 @@ silence.
 from __future__ import annotations
 
 import logging
+import math
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
 import polars as pl
 
+from novomodelo_bridge.comparators.alignment_findings import NotConverted
+from novomodelo_bridge.comparators.code_alignment import (
+    COMPARED,
+    REFERENCE,
+    Alignment,
+    CodedEntity,
+    LineAlignment,
+    LineEnds,
+    SystemAlignment,
+    SystemEntities,
+    align_systems,
+    case_entities,
+    line_flows,
+)
 from novomodelo_bridge.comparators.decomp.operating_points import (
     compare_operating_points,
 )
@@ -68,7 +83,12 @@ from novomodelo_bridge.comparators.line_ties import mark_tied_lines
 from novomodelo_bridge.comparators.model import (
     PercentileData,
     ResultComparison,
+    SideValue,
+    line_side_values,
+    realized_productivity,
     result_diff,
+    side_values,
+    unmatched_values,
 )
 from novomodelo_bridge.comparators.operating_points import operating_point_fields
 from novomodelo_bridge.comparators.plant_buses import merge_shared_plant_buses
@@ -81,13 +101,16 @@ from novomodelo_bridge.core.diagnostics import (
     report_file_missing_diagnostic,
     report_file_unreadable_diagnostic,
 )
-from novomodelo_bridge.core.pandas_utils import as_int
+from novomodelo_bridge.core.pandas_utils import as_frame, as_int
 from novomodelo_bridge.core.units import HM3_PER_M3S_HOUR, MEAN_MONTH_HOURS
+from novomodelo_bridge.decomp.case_identity import deck_entity_names
+from novomodelo_bridge.decomp.converters.anticipated import read_gnl_model
 from novomodelo_bridge.decomp.converters.cadastro import (
     EffectiveCadastro,
     effective_storage_range,
 )
 from novomodelo_bridge.decomp.converters.libs_electrical import ande_load
+from novomodelo_bridge.decomp.converters.network import convert_lines_with_itaipu_link
 from novomodelo_bridge.decomp.temporal import hours_weighted
 from novomodelo_bridge.novomodelo import readers as novomodelo_readers
 from novomodelo_bridge.novomodelo.case_io import case_dir_for
@@ -103,6 +126,7 @@ if TYPE_CHECKING:
         ConstraintRecord,
         ConstraintTerm,
     )
+    from novomodelo_bridge.decomp.converters.anticipated import GnlThermal
     from novomodelo_bridge.decomp.id_map import DecompIdMap
 
 _LOG = logging.getLogger(__name__)
@@ -135,6 +159,11 @@ _DEC_OPER_RHESOFT_EFFECT = "the report leaves out DECOMP's side of the RHE const
 _GNL_COST_EFFECT = (
     "DECOMP's thermal cost stays one row, with its GNL generation priced when "
     "it is delivered, while Novomodelo prices GNL when it is committed."
+)
+#: ``dec_oper_gnl.csv`` also holds the only DECOMP generation of the GNL plants.
+_DEC_OPER_GNL_EFFECT = (
+    "the report leaves out DECOMP's generation of the GNL plants, and "
+    + _GNL_COST_EFFECT
 )
 
 
@@ -583,14 +612,30 @@ def _thermal_side(
     id_map_thermal: dict[int, int],
     *,
     probabilities: pl.DataFrame | None = None,
+    gnl_codes: Collection[int] = (),
 ) -> tuple[pl.DataFrame, list[int]]:
-    """Per-(thermal, stage) ``dec_oper_usit`` means, as :func:`_hydro_side`."""
+    """Per-(thermal, stage) ``dec_oper_usit`` means, as :func:`_hydro_side`;
+    the plants of *gnl_codes* that table lacks come from ``dec_oper_gnl``."""
+    frames: list[pl.DataFrame] = []
     table = read_or_note(
         read_dec_oper_usit, "dec_oper_usit.csv", decomp_dir, DEC_OPER_USIT_EFFECT
     )
-    if table is None:
+    if table is not None:
+        frames.append(_stage_rows(table))
+    if gnl_codes:
+        gnl = read_or_note(
+            read_dec_oper_gnl, "dec_oper_gnl.csv", decomp_dir, _DEC_OPER_GNL_EFFECT
+        )
+        if gnl is not None:
+            listed = [] if table is None else table["codigo_usina"].unique().to_list()
+            frames.append(
+                _stage_rows(gnl).filter(
+                    pl.col("codigo_usina").is_in(sorted(set(gnl_codes) - set(listed)))
+                )
+            )
+    if not frames:
         return pl.DataFrame(), []
-    frame = _stage_rows(table)
+    frame = pl.concat(frames, how="diagonal_relaxed")
     columns = [v.source_column for v in _THERMAL_VARIABLES]
     aggregated = _scenario_mean(
         frame,
@@ -626,14 +671,14 @@ def _bus_side(
     return _map_entities(aggregated, "codigo_submercado", id_map_bus)
 
 
-# --- interchange corridor -> novomodelo line alignment ---
+# --- interchange corridor -> line ---
 #
 # DECOMP reports exchange per submarket-pair corridor (``dec_oper_interc``),
 # the case per directed line (``system/lines.json``, ``net_flow_mw``); the
 # conversion writes one line per ``IA`` pair, so each corridor is one line, a
 # corridor to the transhipment bus included.
 #
-# Out-of-file column/direction contracts this alignment depends on:
+# Out-of-file column/direction contracts the orientation depends on:
 # - ``system/lines.json`` keys endpoints ``source_bus_id``/``target_bus_id``,
 #   not ``from_bus``/``to_bus`` (``convert_lines`` on both tracks).
 # - ``net_flow_mw`` is positive in the line's own ``source_bus_id ->
@@ -643,67 +688,6 @@ def _bus_side(
 #   ``submercado_de``/``submercado_para``). The transhipment node has no ``SB``
 #   code: its endpoint comes with a null code and only
 #   ``nome_submercado_de``/``nome_submercado_para``.
-
-
-def _read_novomodelo_lines_index(
-    novomodelo_output_dir: Path,
-) -> dict[tuple[int, int], int]:
-    """``{(source_bus_id, target_bus_id): line_id}`` from ``system/lines.json``.
-
-    Empty without ``system/lines.json``, so every corridor is reported
-    unresolved instead of failing the comparison. A bus pair joined by more
-    than one line in the same order is ambiguous and left out, so its corridor
-    is unresolved rather than guessed.
-    """
-    index: dict[tuple[int, int], int] = {}
-    ambiguous: set[tuple[int, int]] = set()
-    for line in novomodelo_readers.read_novomodelo_lines(novomodelo_output_dir):
-        key = (int(line["source_bus_id"]), int(line["target_bus_id"]))
-        if key in index:
-            ambiguous.add(key)
-            continue
-        index[key] = int(line["id"])
-    for key in ambiguous:
-        index.pop(key, None)
-    if ambiguous:
-        emit(
-            Diagnostic(
-                code="line-bus-pair-ambiguous",
-                severity=Severity.WARNING,
-                category="Compare data",
-                title=f"Bus pairs joined by several lines ({len(ambiguous)})",
-                summary=(
-                    "The case declares more than one line from the source "
-                    "bus to the target bus of each listed pair, so the "
-                    "comparison leaves DECOMP's interchange through them "
-                    "unresolved instead of guessing which line carries it."
-                ),
-                table=DiagnosticTable(
-                    columns=["Source bus ID", "Target bus ID"],
-                    rows=[list(key) for key in sorted(ambiguous)],
-                    justify=["right", "right"],
-                ),
-            ),
-            logger=_LOG,
-        )
-    return index
-
-
-def _corridor_line_alignment(
-    novomodelo_output_dir: Path,
-) -> dict[tuple[int, int], tuple[int, int]]:
-    """``{(bus_de, bus_para): (line_id, sign)}`` over every line of the case.
-
-    ``sign`` orients the line's own ``source_bus_id -> target_bus_id`` flow
-    onto the corridor's ``de -> para`` direction: ``+1`` for a line declared
-    that way, ``-1`` for one declared the other way. A line declared in the
-    corridor's direction wins over one declared the reverse way.
-    """
-    lines_index = _read_novomodelo_lines_index(novomodelo_output_dir)
-    alignment = {pair: (line_id, 1) for pair, line_id in lines_index.items()}
-    for (source, target), line_id in lines_index.items():
-        alignment.setdefault((target, source), (line_id, -1))
-    return alignment
 
 
 #: Stand-in code, in the unresolved-corridor report, for an endpoint
@@ -735,37 +719,32 @@ def _corridor_bus(
 
 def _interc_side(
     decomp_dir: Path,
-    novomodelo_output_dir: Path,
+    deck_lines: Sequence[LineEnds],
     id_map: DecompIdMap,
     *,
     probabilities: pl.DataFrame | None = None,
-) -> tuple[pl.DataFrame, list[tuple[int, int]]]:
-    """Per-(novomodelo ``line_id``, 0-based stage) DECOMP interchange net-flow.
+) -> tuple[dict[tuple[int, int], float], list[tuple[int, int]]]:
+    """DECOMP's interchange net flow of each deck line per ``(line code, 0-based
+    stage)``, positive from the line's source bus to its target bus.
 
-    ``dec_oper_interc`` is folded like every other ``_*_side`` table, keyed
-    by the corridor endpoints, and each corridor is oriented onto its line by
-    :func:`_corridor_line_alignment`. An endpoint resolves by its ``SB`` code,
-    or by name where the code is null (the transhipment node).
+    ``dec_oper_interc`` is folded like every other ``_*_side`` table, keyed by
+    the corridor endpoints, and each corridor is oriented onto its line by
+    :func:`~novomodelo_bridge.comparators.code_alignment.line_flows`. An
+    endpoint resolves by its ``SB`` code, or by name where the code is null
+    (the transhipment node).
 
     The value is ``intercambio_origem_MW``, the flow at the corridor's origin:
     a novomodelo line has no loss model, so ``perdas_MW`` is not subtracted
     and the post-loss ``intercambio_destino_MW`` is not the comparable figure.
     DECOMP reports each interface as two corridors, one per direction; both
-    align onto the same line with opposite ``sign`` and are summed to
+    add up on the same line with opposite signs to
     ``flow(de -> para) - flow(para -> de)``, the lossless ``net_flow_mw``.
 
-    A corridor with an endpoint that resolves to no bus, or whose bus pair no
-    line joins, is left out of the frame and returned as an unresolved
+    A corridor with an endpoint that resolves to no bus, or whose buses no deck
+    line joins, is returned as an unresolved
     ``(codigo_submercado_de, codigo_submercado_para)`` pair, a code-less
     endpoint as :data:`_NO_SB_CODE`.
     """
-    empty = pl.DataFrame(
-        schema={
-            "entity_id": pl.Int64,
-            "stage_id": pl.Int64,
-            "net_flow_mw": pl.Float64,
-        }
-    )
     frame = _stage_rows(read_dec_oper_interc(decomp_dir))
     aggregated = _scenario_mean(
         frame,
@@ -775,23 +754,18 @@ def _interc_side(
         probabilities=probabilities,
     )
     if aggregated.is_empty():
-        return empty, []
+        return {}, []
 
-    alignment = _corridor_line_alignment(novomodelo_output_dir)
-
+    joined = {(line.source_bus, line.target_bus) for line in deck_lines}
+    joined |= {(target, source) for source, target in joined}
     unresolved: set[tuple[int, int]] = set()
-    rows: list[dict[str, float | int]] = []
+    rows: list[tuple[int, int, int, float]] = []
     for row in aggregated.iter_rows(named=True):
         de_raw = row["codigo_submercado_de"]
         para_raw = row["codigo_submercado_para"]
         bus_de = _corridor_bus(de_raw, row["nome_submercado_de"], id_map)
         bus_para = _corridor_bus(para_raw, row["nome_submercado_para"], id_map)
-        leg = (
-            alignment.get((bus_de, bus_para))
-            if bus_de is not None and bus_para is not None
-            else None
-        )
-        if leg is None:
+        if bus_de is None or bus_para is None or (bus_de, bus_para) not in joined:
             unresolved.add(
                 (
                     int(de_raw) if de_raw is not None else _NO_SB_CODE,
@@ -799,112 +773,89 @@ def _interc_side(
                 )
             )
             continue
-        line_id, sign = leg
         rows.append(
-            {
-                "entity_id": line_id,
-                "stage_id": int(row["estagio"]) - 1,
-                "net_flow_mw": sign * float(row["intercambio_origem_MW"]),
-            }
+            (
+                bus_de,
+                bus_para,
+                int(row["estagio"]) - 1,
+                float(row["intercambio_origem_MW"]),
+            )
         )
-
-    if not rows:
-        return empty, sorted(unresolved)
-    result = (
-        pl.DataFrame(rows)
-        .group_by("entity_id", "stage_id")
-        .agg(pl.col("net_flow_mw").sum())
-        .cast({"entity_id": pl.Int64, "stage_id": pl.Int64, "net_flow_mw": pl.Float64})
-        .sort("entity_id", "stage_id")
-    )
-    return result, sorted(unresolved)
+    return line_flows(rows, deck_lines), sorted(unresolved)
 
 
-# --- line ResultComparison rows + Network tab metadata ---
-
-
-def _line_entity_names(line_meta: list[dict], id_map: DecompIdMap) -> dict[int, str]:
-    """Display name per novomodelo line id: ``lines.json``'s ``name``, else a
-    bus-name pair label, so no line's ``entity_name`` is blank."""
-    names: dict[int, str] = {}
-    for entry in line_meta:
-        line_id = int(entry["id"])
-        name = str(entry.get("name") or "").strip()
-        if not name:
-            try:
-                src_name = id_map.bus_name(int(entry["source_bus_id"]))
-                tgt_name = id_map.bus_name(int(entry["target_bus_id"]))
-                name = f"{src_name}<->{tgt_name}"
-            except KeyError:
-                name = f"line_{line_id}"
-        names[line_id] = name
-    return names
+# --- line ResultComparison rows ---
 
 
 def _line_result_comparisons(
     decomp_dir: Path,
     novomodelo_output_dir: Path,
     id_map: DecompIdMap,
-    line_meta: list[dict],
+    lines: LineAlignment,
     *,
     probabilities: pl.DataFrame | None = None,
-) -> tuple[list[ResultComparison], list[list[int]]]:
-    """Join the aligned DECOMP line flow onto Novomodelo's per-line means.
+) -> tuple[list[ResultComparison], list[SideValue], list[list[int]]]:
+    """Compare DECOMP's interchange on each paired line with Novomodelo's
+    per-line means, in the case's direction; a line only one side has keeps its
+    own flow, outside the comparison.
 
-    ``newave_code`` is the placeholder ``0``, as on the SIN rows
-    (:func:`_energy_balance_frames`): a line joins two subsystems, so no
-    single source-model code fits. Returns ``([], [])`` without the
-    interchange table, and ``([], unresolved)`` when the join yields no
-    row. The rows of a line on a tied loop come back under the tied-route
-    variable (:func:`~novomodelo_bridge.comparators.line_ties.mark_tied_lines`).
+    Returns the result rows, the lone lines' values and the unresolved corridors
+    (:func:`_interc_side`). ``newave_code`` is the placeholder ``0``, as on the
+    SIN rows (:func:`_energy_balance_frames`): a line joins two subsystems, so
+    no single source-model code fits. The rows of a line on a tied loop come
+    back under the tied-route variable
+    (:func:`~novomodelo_bridge.comparators.line_ties.mark_tied_lines`).
     """
     effect = "the report leaves out DECOMP's interchange on the lines."
+    deck_flows: dict[tuple[int, int], float] = {}
+    unresolved: list[tuple[int, int]] = []
     try:
-        source_lines, unresolved = _interc_side(
-            decomp_dir, novomodelo_output_dir, id_map, probabilities=probabilities
+        deck_flows, unresolved = _interc_side(
+            decomp_dir,
+            [*(pair.reference for pair in lines.pairs), *lines.only_in_reference],
+            id_map,
+            probabilities=probabilities,
         )
     except FileNotFoundError:
         _emit_missing("dec_oper_interc.csv", decomp_dir, effect)
-        return [], []
     except ValueError as exc:
         _emit_unreadable("dec_oper_interc.csv", decomp_dir, effect, exc)
-        return [], []
 
-    unresolved_lists = [list(pair) for pair in unresolved]
-    novomodelo_lines = novomodelo_readers.read_novomodelo_line_means(
+    case_flows: dict[tuple[int, int], float] = {}
+    for row in novomodelo_readers.read_novomodelo_line_means(
         novomodelo_output_dir
-    )
-    if source_lines.is_empty() or novomodelo_lines.is_empty():
-        return [], unresolved_lists
-
-    names = _line_entity_names(line_meta, id_map)
-    joined = (
-        source_lines.rename({"net_flow_mw": "source_net_flow_mw"})
-        .join(novomodelo_lines, on=["entity_id", "stage_id"], how="inner")
-        .sort("entity_id", "stage_id")
-    )
+    ).iter_rows(named=True):
+        value = row["net_flow_mw"]
+        if value is not None and not math.isnan(value):
+            case_flows[(int(row["entity_id"]), int(row["stage_id"]))] = float(value)
 
     results: list[ResultComparison] = []
-    for row in joined.iter_rows(named=True):
-        line_id = int(row["entity_id"])
-        nw_value = float(row["source_net_flow_mw"])
-        novomodelo_value = float(row["net_flow_mw"])
-        abs_diff, rel_diff = result_diff(nw_value, novomodelo_value)
-        results.append(
-            ResultComparison(
-                entity_type="line",
-                entity_name=names.get(line_id, f"line_{line_id}"),
-                newave_code=0,
-                novomodelo_id=line_id,
-                stage=int(row["stage_id"]),
-                variable="net_flow_mw",
-                newave_value=nw_value,
-                novomodelo_value=novomodelo_value,
-                abs_diff=abs_diff,
-                rel_diff=rel_diff,
+    for pair in sorted(lines.pairs, key=lambda pair: pair.compared.code):
+        for (code, stage), value in sorted(deck_flows.items()):
+            novomodelo_value = case_flows.get((pair.compared.code, stage))
+            if code != pair.reference.code or novomodelo_value is None:
+                continue
+            nw_value = -value if pair.reversed else value
+            abs_diff, rel_diff = result_diff(nw_value, novomodelo_value)
+            results.append(
+                ResultComparison(
+                    entity_type="line",
+                    entity_name=pair.reference.name,
+                    newave_code=0,
+                    novomodelo_id=pair.compared.code,
+                    stage=stage,
+                    variable="net_flow_mw",
+                    newave_value=nw_value,
+                    novomodelo_value=novomodelo_value,
+                    abs_diff=abs_diff,
+                    rel_diff=rel_diff,
+                )
             )
-        )
-    return mark_tied_lines(results, novomodelo_output_dir), unresolved_lists
+    return (
+        mark_tied_lines(results, novomodelo_output_dir),
+        line_side_values(lines, deck_flows, case_flows),
+        [list(pair) for pair in unresolved],
+    )
 
 
 _NW_MARKET_COLUMNS: tuple[str, ...] = (
@@ -1297,7 +1248,7 @@ def _gnl_costs(decomp_dir: Path) -> pl.DataFrame | None:
     study, marked ``*``, and the monthly summary line).
     """
     delivered = read_or_note(
-        read_dec_oper_gnl, "dec_oper_gnl.csv", decomp_dir, _GNL_COST_EFFECT
+        read_dec_oper_gnl, "dec_oper_gnl.csv", decomp_dir, _DEC_OPER_GNL_EFFECT
     )
     signalled = read_or_note(
         read_relgnl_operation, "relgnl.rvN", decomp_dir, _GNL_COST_EFFECT
@@ -1747,6 +1698,87 @@ def _novomodelo_hydro(
     )
 
 
+_COUPLING_ONLY_REASON = (
+    "no initial volume in UH: DECOMP keeps it only for the coupling with NEWAVE"
+)
+
+
+def plants_left_out(case: DecompCase) -> tuple[NotConverted, ...]:
+    """The plants of the deck that the case leaves out: the ``UH`` rows DECOMP
+    keeps only for the coupling with NEWAVE. A ``NW`` plant is converted."""
+    return tuple(
+        NotConverted(
+            "hydro",
+            code,
+            str(case.hidr["nome_usina"].get(code, "")).strip(),
+            _COUPLING_ONLY_REASON,
+        )
+        for code in case.id_map.coupling_only_codes
+    )
+
+
+def align_case_entities(
+    case: DecompCase, novomodelo_output_dir: Path
+) -> SystemAlignment:
+    """Pair the hydros, thermals and buses of the deck with those of the compared
+    case, by code, each with the bus its own side gives it, and the lines by the
+    buses at their ends.
+
+    The plants DECOMP does not operate are on neither side.
+    """
+    compared = case_entities(novomodelo_output_dir)
+    idle = set(case.id_map.idle_hydro_codes)
+    return align_systems(
+        _deck_entities(case),
+        replace(compared, hydros=[h for h in compared.hydros if h.code not in idle]),
+    )
+
+
+def _gnl_plants(case: DecompCase) -> tuple[GnlThermal, ...]:
+    """The thermals DECOMP declares in ``dadgnl`` instead of ``CT``."""
+    model = None if case.dadgnl is None else read_gnl_model(case.dadgnl)
+    return () if model is None else model.thermals
+
+
+def _deck_entities(case: DecompCase) -> SystemEntities:
+    names = deck_entity_names(case)
+    operated = set(case.id_map.operated_hydro_codes)
+    hidr = case.hidr
+    ct = as_frame(case.dadger.ct(df=True))
+    thermal_buses = (
+        {}
+        if ct is None
+        else {
+            int(code): int(submarket)
+            for code, submarket in zip(
+                ct["codigo_usina"], ct["codigo_submercado"], strict=True
+            )
+        }
+    )
+    lines_doc, _ = convert_lines_with_itaipu_link(case, case.id_map)
+    return SystemEntities(
+        hydros=[
+            CodedEntity(code, name, int(hidr.at[code, "submercado"]))
+            for code, name in names.hydros.items()
+            if code in operated
+        ],
+        thermals=[
+            *(
+                CodedEntity(code, name, thermal_buses.get(code))
+                for code, name in names.thermals.items()
+            ),
+            *(CodedEntity(t.code, t.name, t.submarket_code) for t in _gnl_plants(case)),
+        ],
+        buses=[CodedEntity(code, name) for code, name in names.buses.items()],
+        lines=[
+            LineEnds(
+                line["id"], line["name"], line["source_bus_id"], line["target_bus_id"]
+            )
+            for line in lines_doc["lines"]
+        ],
+    )
+
+
 @dataclass(frozen=True)
 class _AlignedDecompFrames:
     """One run's DECOMP-side + Novomodelo-side frames, aligned to Novomodelo
@@ -1762,6 +1794,7 @@ class _AlignedDecompFrames:
     thermal_names: dict[int, str]
     bus_names: dict[int, str]
     unmapped: dict[str, list[int]]
+    alignment: SystemAlignment
     # Defaulted for fixtures that build this without the Energy Balance frames.
     nw_market: pl.DataFrame = field(default_factory=pl.DataFrame)
     nw_net_load: pl.DataFrame = field(default_factory=pl.DataFrame)
@@ -1770,29 +1803,35 @@ class _AlignedDecompFrames:
 
 def _read_aligned_frames(
     case: DecompCase,
-    id_map: DecompIdMap,
     novomodelo_output_dir: Path,
     *,
     probabilities: pl.DataFrame | None = None,
+    alignment: SystemAlignment | None = None,
 ) -> _AlignedDecompFrames:
     """Read and align both sides of one DECOMP-vs-Novomodelo comparison run.
 
     *case*'s deck directory must also hold the ``dec_oper_*.csv`` tables, and
     *novomodelo_output_dir*'s case directory supplies the entity registries.
-    Entities the id map cannot resolve are reported via ``unmapped`` rather
-    than dropped in silence.
+    Both sides identify an entity by its code; a plant or bus code a DECOMP
+    table gives and the deck does not declare is reported via ``unmapped``.
+    A pair of *alignment* goes by its label.
     """
     decomp_dir = case.files.dadger.parent
+    if alignment is None:
+        alignment = align_case_entities(case, novomodelo_output_dir)
+    id_map = case.id_map
 
     hydro_codes = _operated_hydro_ids(id_map)
+    gnl_codes = [plant.code for plant in _gnl_plants(case)]
     thermal_codes = {code: id_map.thermal_id(code) for code in id_map.thermal_codes}
+    thermal_codes |= {code: code for code in gnl_codes}
     bus_codes = {code: id_map.bus_id(code) for code in id_map.bus_codes}
 
     source_hydro, unmapped_hydro = _hydro_side(
         decomp_dir, hydro_codes, probabilities=probabilities
     )
     source_thermal, unmapped_thermal = _thermal_side(
-        decomp_dir, thermal_codes, probabilities=probabilities
+        decomp_dir, thermal_codes, probabilities=probabilities, gnl_codes=gnl_codes
     )
     source_bus, unmapped_bus = _bus_side(
         decomp_dir, bus_codes, probabilities=probabilities
@@ -1842,9 +1881,10 @@ def _read_aligned_frames(
         novomodelo_hydro=novomodelo_hydro,
         novomodelo_thermal=novomodelo_thermal,
         novomodelo_bus=novomodelo_bus,
-        hydro_names=hydro_names,
-        thermal_names=thermal_names,
-        bus_names=bus_names,
+        hydro_names=hydro_names | _pair_labels(alignment.hydros),
+        thermal_names=thermal_names | _pair_labels(alignment.thermals),
+        bus_names=bus_names | _pair_labels(alignment.buses),
+        alignment=alignment,
         unmapped={
             "hydro": unmapped_hydro,
             "thermal": unmapped_thermal,
@@ -2000,7 +2040,7 @@ def _ree_result_comparisons(
     *,
     probabilities: pl.DataFrame | None = None,
     stage_hours: dict[int, float] | None = None,
-) -> tuple[list[ResultComparison], list[int]]:
+) -> list[ResultComparison]:
     """REE-level ``ena_mwmes``/``earm_final_mwmes`` ``ResultComparison`` rows.
 
     The DECOMP side is :func:`_decomp_ree_frame`, the Novomodelo side
@@ -2011,16 +2051,16 @@ def _ree_result_comparisons(
     A missing or unreadable membership table, ``dec_oper_ree`` table or deck
     energy chain gives no REE rows rather than raising. An operated hydro code
     absent from the membership table is left out of every REE energy and
-    returned, sorted, as the second element.
+    reported.
     """
     try:
         membership = read_relato_membership(decomp_dir)
     except FileNotFoundError:
         _emit_missing("relato.rvN", decomp_dir, _RELATO_MISSING_EFFECT)
-        return [], []
+        return []
     except ValueError as exc:
         _emit_unreadable("relato.rvN", decomp_dir, _REE_ENERGY_EFFECT, exc)
-        return [], []
+        return []
 
     hydro_codes = _operated_hydro_ids(id_map)
     members = set(membership["codigo_usina"].to_list()) if membership.height else set()
@@ -2050,16 +2090,16 @@ def _ree_result_comparisons(
         source_ree, names = _decomp_ree_frame(decomp_dir, probabilities=probabilities)
     except FileNotFoundError:
         _emit_missing("dec_oper_ree.csv", decomp_dir, _REE_ENERGY_EFFECT)
-        return [], unmapped
+        return []
     except ValueError as exc:
         _emit_unreadable("dec_oper_ree.csv", decomp_dir, _REE_ENERGY_EFFECT, exc)
-        return [], unmapped
+        return []
 
     try:
         rule = _ree_energy_rule(case, id_map, membership)
     except ValueError as exc:
         _emit_unreadable("dadger.rvN", decomp_dir, _REE_ENERGY_EFFECT, exc)
-        return [], unmapped
+        return []
     novomodelo_ree = _novomodelo_ree_energies(
         rule, hydro_codes, novomodelo_output_dir, stage_hours or {}
     )
@@ -2091,7 +2131,7 @@ def _ree_result_comparisons(
                     rel_diff=rel_diff,
                 )
             )
-    return results, unmapped
+    return results
 
 
 # --- evaporation comparison (hydro, "evaporation_m3s") ---
@@ -2154,24 +2194,26 @@ def _evaporation_result_comparisons(
     decomp_dir: Path,
     novomodelo_output_dir: Path,
     novomodelo_hydro: pl.DataFrame,
-    id_map: DecompIdMap,
-    names: dict[int, str],
+    hydros: Alignment,
     *,
     probabilities: pl.DataFrame | None = None,
-) -> tuple[list[ResultComparison], list[int]]:
-    """Per-(hydro, stage) ``evaporation_m3s`` ``ResultComparison`` rows.
+) -> tuple[list[ResultComparison], list[SideValue], list[SideValue]]:
+    """Per-(hydro, stage) ``evaporation_m3s`` ``ResultComparison`` rows of the
+    paired plants, then the values of the plants only one side has and the
+    unmatched values of the paired ones, as :func:`_side_only_values`.
 
     Only DECOMP's hm³ volume (:func:`_evap_side`) is rescaled, to m³/s by
     :func:`_hm3_to_m3s`; *novomodelo_hydro*'s ``evaporation_m3s`` is compared
     UNCHANGED, so a divergence on a sub-monthly stage is reported, never
-    rescaled away. A plant with an evaporation series on one side only is left
-    out of the join and returned, sorted by Novomodelo id, as the second
-    element.
+    rescaled away.
 
-    Returns ``([], [])`` without a readable `dec_oper_evap`, a Novomodelo
+    Returns three empty lists without a readable `dec_oper_evap`, a Novomodelo
     ``evaporation_m3s`` column or the ``stages.json`` hours.
     """
-    hydro_codes = _operated_hydro_ids(id_map)
+    labels = _pair_labels(hydros)
+    deck_codes = {*labels, *(e.code for e in hydros.only_in_reference)}
+    hydro_codes = {code: code for code in deck_codes}
+    case_codes = [*labels, *(e.code for e in hydros.only_in_compared)]
 
     try:
         source_evap, _unmapped_hydro_codes = _evap_side(
@@ -2180,7 +2222,7 @@ def _evaporation_result_comparisons(
     except FileNotFoundError as exc:
         # No finding: DECOMP may omit the file for a deck with no evaporating plant.
         _LOG.info("No dec_oper_evap.csv: %s", exc)
-        return [], []
+        return [], [], []
     except ValueError as exc:
         _emit_unreadable(
             "dec_oper_evap.csv",
@@ -2188,17 +2230,17 @@ def _evaporation_result_comparisons(
             "the report leaves out the evaporation comparison.",
             exc,
         )
-        return [], []
+        return [], [], []
     if source_evap.is_empty():
-        return [], []
+        return [], [], []
 
     if novomodelo_hydro.is_empty() or "evaporation_m3s" not in novomodelo_hydro.columns:
         _LOG.info("Novomodelo output has no evaporation_m3s column; skipping")
-        return [], []
+        return [], [], []
     novomodelo_evap = (
         novomodelo_hydro.select("entity_id", "stage_id", "evaporation_m3s")
         .drop_nulls("evaporation_m3s")
-        .filter(pl.col("entity_id").is_in(list(hydro_codes.values())))
+        .filter(pl.col("entity_id").is_in(case_codes))
     )
 
     stage_hours = _novomodelo_stage_hours(novomodelo_output_dir)
@@ -2207,19 +2249,33 @@ def _evaporation_result_comparisons(
             "No stages.json block-hours available; skipping the evaporation "
             "hm3->m3s reconciliation"
         )
-        return [], []
+        return [], [], []
+
+    reference_values = {
+        (int(row["entity_id"]), int(row["stage_id"]), "evaporation_m3s"): _hm3_to_m3s(
+            float(row["evaporacao_calculada_hm3"]), hours
+        )
+        for row in source_evap.iter_rows(named=True)
+        if (hours := stage_hours.get(int(row["stage_id"])) or 0) > 0
+    }
+    compared_values = _frame_values(
+        novomodelo_evap, {"evaporation_m3s": "evaporation_m3s"}
+    )
 
     decomp_ids = set(source_evap["entity_id"].unique().to_list())
     novomodelo_ids = set(novomodelo_evap["entity_id"].unique().to_list())
-    one_sided = sorted(int(i) for i in decomp_ids.symmetric_difference(novomodelo_ids))
-    if one_sided:
+    one_side_series = sorted(
+        int(i) for i in (decomp_ids ^ novomodelo_ids) & labels.keys()
+    )
+    if one_side_series:
         emit(
             Diagnostic(
                 code="evaporation-plant-one-sided",
                 severity=Severity.WARNING,
                 category="Compare data",
                 title=(
-                    f"Hydro plants with evaporation on one side only ({len(one_sided)})"
+                    "Hydro plants with evaporation on one side only "
+                    f"({len(one_side_series)})"
                 ),
                 summary=(
                     "The listed plants have an evaporation series in DECOMP's "
@@ -2230,11 +2286,11 @@ def _evaporation_result_comparisons(
                     columns=["Code", "Name", "Series in"],
                     rows=[
                         [
-                            id_map.hydro_code(hydro_id),
-                            names.get(hydro_id, ""),
-                            "DECOMP" if hydro_id in decomp_ids else "run output",
+                            code,
+                            labels[code],
+                            "DECOMP" if code in decomp_ids else "run output",
                         ]
-                        for hydro_id in one_sided
+                        for code in one_side_series
                     ],
                     justify=["right", "left", "left"],
                 ),
@@ -2242,30 +2298,21 @@ def _evaporation_result_comparisons(
             logger=_LOG,
         )
 
-    joined = source_evap.join(
-        novomodelo_evap, on=["entity_id", "stage_id"], how="inner"
-    )
-    if joined.is_empty():
-        return [], one_sided
-
     results: list[ResultComparison] = []
-    for row in joined.iter_rows(named=True):
-        entity_id = int(row["entity_id"])
-        stage = int(row["stage_id"])
-        hours = stage_hours.get(stage)
-        if hours is None or hours <= 0:
+    for key in sorted(reference_values.keys() & compared_values.keys()):
+        code, stage, variable = key
+        if code not in labels:
             continue
-        nw_value = _hm3_to_m3s(float(row["evaporacao_calculada_hm3"]), hours)
-        novomodelo_value = float(row["evaporation_m3s"])
+        nw_value, novomodelo_value = reference_values[key], compared_values[key]
         abs_diff, rel_diff = result_diff(nw_value, novomodelo_value)
         results.append(
             ResultComparison(
                 entity_type="hydro",
-                entity_name=names.get(entity_id, ""),
-                newave_code=int(row["newave_code"]),
-                novomodelo_id=entity_id,
+                entity_name=labels[code],
+                newave_code=code,
+                novomodelo_id=code,
                 stage=stage,
-                variable="evaporation_m3s",
+                variable=variable,
                 newave_value=nw_value,
                 novomodelo_value=novomodelo_value,
                 abs_diff=abs_diff,
@@ -2274,7 +2321,15 @@ def _evaporation_result_comparisons(
         )
     if results:
         _emit_evaporation_calendar_convention()
-    return results, one_sided
+    one_sided = [
+        *side_values("hydro", hydros.only_in_reference, reference_values, REFERENCE),
+        *side_values("hydro", hydros.only_in_compared, compared_values, COMPARED),
+    ]
+    return (
+        results,
+        one_sided,
+        unmatched_values("hydro", labels, reference_values, compared_values),
+    )
 
 
 def _emit_evaporation_calendar_convention() -> None:
@@ -2684,10 +2739,64 @@ def _generic_constraint_lhs_decomp(
     )
 
 
+def _pair_labels(alignment: Alignment) -> dict[int, str]:
+    return {pair.code: pair.label for pair in alignment.pairs}
+
+
+def _frame_values(
+    frame: pl.DataFrame, columns: Mapping[str, str]
+) -> dict[tuple[int, int, str], float]:
+    """``{(code, stage, variable): value}`` of *frame*'s *columns*, each under
+    the variable it is mapped to."""
+    return {
+        (int(row["entity_id"]), int(row["stage_id"]), variable): float(row[column])
+        for row in frame.iter_rows(named=True)
+        for column, variable in columns.items()
+        if row.get(column) is not None and not math.isnan(row[column])
+    }
+
+
+def _side_only_values(
+    source: pl.DataFrame,
+    novomodelo: pl.DataFrame,
+    variables: tuple[_Variable, ...],
+    alignment: Alignment,
+) -> tuple[list[SideValue], list[SideValue]]:
+    """The values of the entities only one side has, then those of the paired
+    ones that only one side gives: neither is compared."""
+    canonical = {v: _CANONICAL_VARIABLE[(v.level, v.name)] for v in variables}
+    reference = _frame_values(
+        source, {v.source_column: name for v, name in canonical.items()}
+    )
+    compared = _frame_values(
+        novomodelo, {v.novomodelo_column: name for v, name in canonical.items()}
+    )
+    level = alignment.entity_type
+    one_sided = [
+        *side_values(
+            level,
+            alignment.only_in_reference,
+            reference | realized_productivity(reference),
+            REFERENCE,
+        ),
+        *side_values(
+            level,
+            alignment.only_in_compared,
+            compared | realized_productivity(compared),
+            COMPARED,
+        ),
+    ]
+    return one_sided, unmatched_values(
+        level, _pair_labels(alignment), reference, compared
+    )
+
+
 def _aligned_result_comparisons(
     aligned: _AlignedDecompFrames,
-) -> list[ResultComparison]:
-    """The hydro, realized-productivity, thermal and bus result rows."""
+) -> tuple[list[ResultComparison], list[SideValue], list[SideValue]]:
+    """The hydro, realized-productivity, thermal and bus result rows, then the
+    values of the entities only one side has and the unmatched values of the
+    paired ones (:func:`_side_only_values`)."""
     results: list[ResultComparison] = []
     hydro_results = _result_comparisons(
         aligned.source_hydro,
@@ -2713,7 +2822,32 @@ def _aligned_result_comparisons(
             names=aligned.bus_names,
         )
     )
-    return results
+    one_sided: list[SideValue] = []
+    unmatched: list[SideValue] = []
+    for source, novomodelo, variables, alignment in (
+        (
+            aligned.source_hydro,
+            aligned.novomodelo_hydro,
+            _HYDRO_VARIABLES,
+            aligned.alignment.hydros,
+        ),
+        (
+            aligned.source_thermal,
+            aligned.novomodelo_thermal,
+            _THERMAL_VARIABLES,
+            aligned.alignment.thermals,
+        ),
+        (
+            aligned.source_bus,
+            aligned.novomodelo_bus,
+            _BUS_VARIABLES,
+            aligned.alignment.buses,
+        ),
+    ):
+        lone, extra = _side_only_values(source, novomodelo, variables, alignment)
+        one_sided.extend(lone)
+        unmatched.extend(extra)
+    return results, one_sided, unmatched
 
 
 class _OverviewCostFields(TypedDict):
@@ -2876,12 +3010,30 @@ class _VerbatimReadFields(TypedDict):
     thermal: pl.DataFrame
 
 
+def _without_hydros(frame: pl.DataFrame, codes: Collection[int]) -> pl.DataFrame:
+    if not codes or frame.is_empty():
+        return frame
+    return frame.filter(~pl.col("entity_id").is_in(list(codes)))
+
+
 def _verbatim_read_fields(
-    decomp_dir: Path, novomodelo_output_dir: Path
+    decomp_dir: Path,
+    novomodelo_output_dir: Path,
+    *,
+    idle_hydros: Collection[int],
+    bus_labels: Mapping[int, str],
 ) -> _VerbatimReadFields:
     """The percentile bands, the Convergence overlay, the Energy Balance
-    novomodelo-side frames and the plant bounds."""
+    novomodelo-side frames and the plant bounds.
+
+    The hydro frames leave out *idle_hydros*, as the comparison does, and a
+    paired bus goes by its label.
+    """
     plant_bounds = read_novomodelo_plant_bounds(novomodelo_output_dir)
+    bus_meta = novomodelo_readers.read_novomodelo_bus_metadata(novomodelo_output_dir)
+    for code, label in bus_labels.items():
+        if code in bus_meta:
+            bus_meta[code]["name"] = label
     return {
         "bus": novomodelo_readers.read_novomodelo_bus_percentiles(
             novomodelo_output_dir
@@ -2893,11 +3045,10 @@ def _verbatim_read_fields(
         "bus_aggregates": novomodelo_readers.read_novomodelo_bus_aggregates(
             novomodelo_output_dir
         ),
-        "novomodelo_bus_meta": novomodelo_readers.read_novomodelo_bus_metadata(
-            novomodelo_output_dir
-        ),
-        "novomodelo_hydro_means": novomodelo_readers.read_novomodelo_hydro_means(
-            novomodelo_output_dir
+        "novomodelo_bus_meta": bus_meta,
+        "novomodelo_hydro_means": _without_hydros(
+            novomodelo_readers.read_novomodelo_hydro_means(novomodelo_output_dir),
+            idle_hydros,
         ),
         "novomodelo_thermal_means": novomodelo_readers.read_novomodelo_thermal_means(
             novomodelo_output_dir
@@ -2905,8 +3056,10 @@ def _verbatim_read_fields(
         "line": novomodelo_readers.read_novomodelo_line_percentiles(
             novomodelo_output_dir
         ),
-        "hydro": _novomodelo_hydro_percentiles(novomodelo_output_dir),
-        "novomodelo_hydro_bounds": plant_bounds.hydro,
+        "hydro": _without_hydros(
+            _novomodelo_hydro_percentiles(novomodelo_output_dir), idle_hydros
+        ),
+        "novomodelo_hydro_bounds": _without_hydros(plant_bounds.hydro, idle_hydros),
         "novomodelo_thermal_bounds": plant_bounds.thermal,
         "thermal": novomodelo_readers.read_novomodelo_thermal_percentiles(
             novomodelo_output_dir
@@ -2914,12 +3067,44 @@ def _verbatim_read_fields(
     }
 
 
+def _report_unresolved_results(
+    codes: Mapping[str, Sequence[int]], corridors: Sequence[Sequence[int]]
+) -> None:
+    """Report the values of DECOMP's result tables that match nothing the deck
+    declares: *codes* per entity type, and the interchange *corridors*."""
+    rows: list[list[object]] = [
+        [entity_type, code]
+        for entity_type, entity_codes in codes.items()
+        for code in entity_codes
+    ]
+    rows.extend(["line", f"{de} -> {para}"] for de, para in corridors)
+    if not rows:
+        return
+    emit(
+        Diagnostic(
+            code="decomp-result-entity-unresolved",
+            severity=Severity.WARNING,
+            category="Compare data",
+            title=f"DECOMP results left out of the comparison ({len(rows)})",
+            summary=(
+                "DECOMP's result tables give values for the listed plants, buses "
+                "or interchange corridors, which the deck does not declare, so the "
+                "report leaves them out."
+            ),
+            table=DiagnosticTable(
+                columns=["Entity", "Code"], rows=rows, justify=["left", "right"]
+            ),
+        ),
+        logger=_LOG,
+    )
+
+
 def build_decomp_dataset(
     decomp_dir: Path,
     novomodelo_output_dir: Path,
     *,
     tolerance: float = DEFAULT_TOLERANCE,
-    id_map: DecompIdMap | None = None,
+    alignment: SystemAlignment | None = None,
 ) -> ComparisonDataset:
     """Build the canonical results dataset for a DECOMP-vs-Novomodelo comparison.
 
@@ -2936,38 +3121,40 @@ def build_decomp_dataset(
             union discovery).
         tolerance: The close band of each summary row's gap (see
             :mod:`novomodelo_bridge.core.agreement`).
-        id_map: The deck's id map paired with the compared case's ids;
-            defaults to the deck's own.
+        alignment: :func:`align_case_entities`' result, when the caller
+            already has it.
 
     Returns:
-        The validated dataset. ``metadata["unmapped"]`` carries, per level
-        (hydro/thermal/bus/line/ree/evaporation), the codes or corridors the
-        id map, the corridor alignment or the REE membership could not
-        resolve, so they are never silently dropped.
+        The validated dataset. ``metadata["unmapped"]`` lists, ascending, the
+        codes of the deck plants the case leaves out (:func:`plants_left_out`).
     """
     from novomodelo_bridge.comparators.analyze import build_results_dataset
     from novomodelo_bridge.decomp.case import DecompCase
 
     case = DecompCase.from_directory(decomp_dir)
-    id_map = case.id_map if id_map is None else id_map
+    id_map = case.id_map
     probabilities = _scenario_probabilities(decomp_dir)
 
     aligned = _read_aligned_frames(
-        case, id_map, novomodelo_output_dir, probabilities=probabilities
+        case,
+        novomodelo_output_dir,
+        probabilities=probabilities,
+        alignment=alignment,
     )
-    results = _aligned_result_comparisons(aligned)
+    results, one_sided, unmatched = _aligned_result_comparisons(aligned)
 
     line_bounds, line_meta = novomodelo_readers.read_novomodelo_network_lines(
         novomodelo_output_dir
     )
-    line_results, unresolved_lines = _line_result_comparisons(
+    line_results, lone_lines, unresolved_lines = _line_result_comparisons(
         decomp_dir,
         novomodelo_output_dir,
         id_map,
-        line_meta,
+        aligned.alignment.lines,
         probabilities=probabilities,
     )
     results.extend(line_results)
+    one_sided.extend(lone_lines)
     results = merge_shared_plant_buses(results, novomodelo_output_dir)
 
     cost_fields = _overview_cost_fields(
@@ -2982,14 +3169,13 @@ def build_decomp_dataset(
     operating_points = compare_operating_points(
         decomp_dir,
         case,
-        id_map,
+        aligned.alignment.hydros,
         novomodelo_output_dir,
         probabilities,
-        aligned.hydro_names,
     )
     _log_decomp_fpha_deck_summary(decomp_dir)
 
-    ree_results, unmapped_ree = _ree_result_comparisons(
+    ree_results = _ree_result_comparisons(
         case,
         id_map,
         decomp_dir,
@@ -2999,22 +3185,27 @@ def build_decomp_dataset(
     )
     results.extend(ree_results)
 
-    evaporation_results, unmapped_evaporation = _evaporation_result_comparisons(
-        decomp_dir,
-        novomodelo_output_dir,
-        aligned.novomodelo_hydro,
-        id_map,
-        aligned.hydro_names,
-        probabilities=probabilities,
+    evaporation_results, lone_evaporation, unmatched_evaporation = (
+        _evaporation_result_comparisons(
+            decomp_dir,
+            novomodelo_output_dir,
+            aligned.novomodelo_hydro,
+            aligned.alignment.hydros,
+            probabilities=probabilities,
+        )
     )
     results.extend(evaporation_results)
+    one_sided.extend(lone_evaporation)
+    unmatched.extend(unmatched_evaporation)
 
     constraint_fields = _generic_constraint_fields(
         case, id_map, novomodelo_output_dir, probabilities=probabilities
     )
 
     pct = PercentileData(
-        nw_bus_names=aligned.bus_names,
+        # Paired buses only: the report matches buses by name, so a renumbered
+        # bus would take a panel from its case-side namesake.
+        nw_bus_names=_pair_labels(aligned.alignment.buses),
         nw_hydro_names=aligned.hydro_names,
         nw_market=aligned.nw_market,
         nw_net_load=aligned.nw_net_load,
@@ -3032,17 +3223,27 @@ def build_decomp_dataset(
         productivity_detail=pl.DataFrame(),
         **cost_fields,
         **performance_fields,
-        **_verbatim_read_fields(decomp_dir, novomodelo_output_dir),
+        **_verbatim_read_fields(
+            decomp_dir,
+            novomodelo_output_dir,
+            idle_hydros=id_map.idle_hydro_codes,
+            bus_labels=_pair_labels(aligned.alignment.buses),
+        ),
         **operating_point_fields(operating_points),
         **constraint_fields,
     )
-    dataset = build_results_dataset(results, pct, tolerance)
-    unmapped: dict[str, list[int] | list[list[int]]] = {
-        level: [int(code) for code in codes]
-        for level, codes in aligned.unmapped.items()
-    }
-    unmapped["line"] = unresolved_lines
-    unmapped["ree"] = unmapped_ree
-    unmapped["evaporation"] = unmapped_evaporation
-    dataset.metadata["unmapped"] = unmapped
+    dataset = build_results_dataset(
+        results, pct, tolerance, one_sided=one_sided, unmatched=unmatched
+    )
+    _report_unresolved_results(
+        {
+            **aligned.unmapped,
+            # An idle plant is in the deck; the report leaves it out by design.
+            "hydro": sorted(
+                set(aligned.unmapped["hydro"]) - set(id_map.idle_hydro_codes)
+            ),
+        },
+        unresolved_lines,
+    )
+    dataset.metadata["unmapped"] = [plant.code for plant in plants_left_out(case)]
     return dataset

@@ -19,6 +19,7 @@ from novomodelo_bridge.comparators.code_alignment import (
     Renamed,
     align_by_code,
     align_lines,
+    line_flows,
 )
 
 
@@ -376,3 +377,30 @@ class TestAlignLines:
             ValueError, match=f"^line code 7 appears twice on the {side} side$"
         ):
             align_lines(reference, compared, _buses([], []))
+
+
+class TestLineFlows:
+    """Directed flows between two buses oriented onto the lines that join them."""
+
+    def test_a_row_in_the_lines_direction_keeps_its_sign(self) -> None:
+        assert line_flows([(1, 2, 0, 250.0)], [_line(7, 1, 2)]) == {(7, 0): 250.0}
+
+    def test_a_row_against_the_lines_direction_is_negated(self) -> None:
+        assert line_flows([(1, 2, 0, 250.0)], [_line(7, 2, 1)]) == {(7, 0): -250.0}
+
+    def test_the_two_directions_of_one_line_net_to_one_value(self) -> None:
+        flows = [(1, 2, 0, 250.0), (2, 1, 0, 90.0), (1, 2, 1, 5.0)]
+
+        assert line_flows(flows, [_line(0, 1, 2)]) == {(0, 0): 160.0, (0, 1): 5.0}
+
+    def test_a_line_declared_in_the_rows_direction_wins(self) -> None:
+        lines = [_line(0, 2, 1), _line(1, 1, 2)]
+
+        assert line_flows([(1, 2, 0, 10.0)], lines) == {(1, 0): 10.0}
+        assert line_flows([(2, 1, 0, 10.0)], lines) == {(0, 0): 10.0}
+
+    def test_a_row_between_buses_no_line_joins_is_left_out(self) -> None:
+        # No route is built out of two lines: 1-3 through 2 stays unjoined.
+        lines = [_line(0, 1, 2), _line(1, 2, 3)]
+
+        assert line_flows([(1, 3, 0, 10.0)], lines) == {}

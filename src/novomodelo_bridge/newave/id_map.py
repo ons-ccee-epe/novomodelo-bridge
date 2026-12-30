@@ -1,8 +1,7 @@
 """NewaveIdMap: the entity ids of a converted case, each the entity's deck code.
 
 Registers the source model codes a deck converts and answers the id every case
-file uses for them, or, paired with a converted case by name, the id that case
-gives them.
+file uses for them.
 """
 
 from __future__ import annotations
@@ -11,7 +10,6 @@ import logging
 from collections import Counter
 from typing import TYPE_CHECKING, Final
 
-from novomodelo_bridge.core.case_identity import CaseIds
 from novomodelo_bridge.core.coupling_auxiliary import refuse_auxiliary_range_codes
 from novomodelo_bridge.core.diagnostics import (
     Diagnostic,
@@ -56,9 +54,6 @@ class NewaveIdMap:
     thermal_codes:
         Iterable of the source model thermal plant codes (``codigo_usina`` from
         ``conft.dat``).
-    case_ids:
-        The ids a converted case gives these entities, when the map answers
-        for that case (:meth:`with_case_ids`); by default each id is its code.
     """
 
     def __init__(
@@ -66,27 +61,10 @@ class NewaveIdMap:
         subsystem_ids: list[int],
         hydro_codes: list[int],
         thermal_codes: list[int],
-        *,
-        case_ids: CaseIds = CaseIds(),
     ) -> None:
-        self._bus: dict[int, int] = {
-            code: case_ids.bus(code) for code in sorted(subsystem_ids)
-        }
-        self._hydro: dict[int, int] = {
-            code: case_ids.hydro(code) for code in sorted(hydro_codes)
-        }
-        self._thermal: dict[int, int] = {
-            code: case_ids.thermal(code) for code in sorted(thermal_codes)
-        }
-
-    def with_case_ids(self, case_ids: CaseIds) -> NewaveIdMap:
-        """The map of the same codes, answering the ids *case_ids* gives them."""
-        return NewaveIdMap(
-            self.all_bus_ids,
-            self.all_hydro_codes,
-            self.all_thermal_codes,
-            case_ids=case_ids,
-        )
+        self._bus: dict[int, int] = {code: code for code in sorted(subsystem_ids)}
+        self._hydro: dict[int, int] = {code: code for code in sorted(hydro_codes)}
+        self._thermal: dict[int, int] = {code: code for code in sorted(thermal_codes)}
 
     def bus_id(self, newave_subsystem_id: int) -> int:
         """Return the Novomodelo bus ID of a source-model subsystem code.

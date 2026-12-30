@@ -62,7 +62,7 @@ from novomodelo_bridge.comparators.verdict import CompareVerdict, build_compare_
 from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
 from tests import golden_utils
 from tests.comparators.conftest import _extract_tab_content
-from tests.conftest import empty_newave_alignment, finished_run, plotly_payloads
+from tests.conftest import empty_alignment, finished_run, plotly_payloads
 from tests.dashboard.test_chart_helpers import (
     _report_fixture_pct,
     _report_fixture_results,
@@ -324,7 +324,7 @@ def _patch_compare_context(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(
         "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
-        lambda *_a: empty_newave_alignment(),
+        lambda *_a: empty_alignment(),
     )
 
 
@@ -1064,6 +1064,77 @@ class TestOneSidedAggregates:
             if layout.get("title", {}).get("text") == title
         )
         assert [trace["name"] for trace in traces] == ["Novomodelo Mean"]
+
+    _BY_BUS_TITLES = (
+        "Hydro Generation by Bus (MW)",
+        "Withdrawal Slack Pos (m³/s) by Bus",
+    )
+
+    @staticmethod
+    def _by_bus_panels(dataset: ComparisonDataset, title: str) -> dict[str, list[str]]:
+        """The trace names of each panel of the by-bus chart *title*."""
+        html = report_builder.build_comparison_tabs(dataset)["tab-hydro"]
+        traces, layout = next(
+            (traces, layout)
+            for traces, layout in plotly_payloads(html)
+            if layout.get("title", {}).get("text") == title
+        )
+        return {
+            axis["title"]["text"]: [
+                trace["name"]
+                for trace in traces
+                if trace["xaxis"] == f"x{key.removeprefix('yaxis')}"
+            ]
+            for key, axis in layout.items()
+            if key.startswith("yaxis")
+        }
+
+    @pytest.mark.parametrize("title", _BY_BUS_TITLES)
+    def test_a_bus_empty_on_one_side_draws_the_other_alone(self, title: str) -> None:
+        slack = "water_withdrawal_violation_neg_m3s"
+        pct = PercentileData(
+            novomodelo_hydro_meta={1: {"bus_ids": {1}}, 9: {"bus_ids": {4}}},
+            novomodelo_bus_meta={1: {"name": "SUDESTE"}, 4: {"name": "NORTE"}},
+            novomodelo_hydro_means=pl.DataFrame(
+                {"entity_id": [1, 9], "stage_id": [0, 0], slack: [1.0, 2.0]}
+            ),
+            nw_hydro_slacks=pl.DataFrame(
+                {"entity_id": [1], "stage_id": [0], slack: [3.0]}
+            ),
+        )
+        one_sided = (
+            SideValue("hydro", 9, "OUTRA", 0, "generation_mw", "compared", 2.0, bus=4),
+            SideValue("hydro", 9, "OUTRA", 0, slack, "compared", 2.0, bus=4),
+        )
+        dataset = build_results_dataset(self._results(), pct, 0.05, one_sided=one_sided)
+
+        assert self._by_bus_panels(dataset, title) == {
+            "SUDESTE": ["NEWAVE", "Novomodelo Mean"],
+            "NORTE": ["Novomodelo Mean"],
+        }
+
+    @pytest.mark.parametrize("title", _BY_BUS_TITLES)
+    def test_a_renumbered_bus_gets_no_per_bus_panel(self, title: str) -> None:
+        slack = "water_withdrawal_violation_neg_m3s"
+        pct = PercentileData(
+            novomodelo_hydro_meta={1: {"bus_ids": {5}}, 9: {"bus_ids": {2}}},
+            novomodelo_bus_meta={2: {"name": "SUL"}, 5: {"name": "SUDESTE"}},
+            novomodelo_hydro_means=pl.DataFrame(
+                {"entity_id": [1, 9], "stage_id": [0, 0], slack: [1.0, 2.0]}
+            ),
+            nw_hydro_slacks=pl.DataFrame(
+                {"entity_id": [1, 9], "stage_id": [0, 0], slack: [3.0, 4.0]}
+            ),
+        )
+        one_sided = (
+            SideValue("bus", 1, "SUDESTE", 0, "deficit_mw", "reference", 6.0),
+            SideValue("bus", 5, "SUDESTE", 0, "deficit_mw", "compared", 1.0),
+            SideValue("hydro", 9, "OUTRA", 0, "generation_mw", "compared", 2.0, bus=2),
+        )
+        pairs = [r for r in self._results() if r.entity_type != "bus"]
+        dataset = build_results_dataset(pairs, pct, 0.05, one_sided=one_sided)
+
+        assert list(self._by_bus_panels(dataset, title)) == ["SUL"]
 
     def test_a_stage_one_side_has_no_value_at_is_a_gap(self) -> None:
         values = (

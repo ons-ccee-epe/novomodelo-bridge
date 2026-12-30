@@ -29,7 +29,10 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
-from novomodelo_bridge.comparators.analyze import build_fpha_comparison
+from novomodelo_bridge.comparators.analyze import (
+    build_fpha_comparison,
+    one_sided_plant_metrics,
+)
 from novomodelo_bridge.comparators.decomp.readers import (
     DEC_OPER_SIST_EFFECT,
     DEC_OPER_USIH_EFFECT,
@@ -50,11 +53,16 @@ from novomodelo_bridge.comparators.operating_points import (
     SourceProductionModel,
     StagePhysics,
     evaluate_both_models,
+    evaluate_source_model,
     flag_ties,
     head,
+    joined_frames,
     masked_hydro,
+    novomodelo_only_frames,
     novomodelo_points,
+    points_of,
     productivity_frames,
+    source_only_frames,
     tie_share,
     weighted_mean,
     window_gh_max,
@@ -72,6 +80,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
+    from novomodelo_bridge.comparators.code_alignment import Alignment
+    from novomodelo_bridge.comparators.operating_points import ProductivityFrames
     from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.decomp.id_map import DecompIdMap
 
@@ -104,18 +114,19 @@ _PLANE_COLUMNS = {
 def compare_operating_points(
     decomp_dir: Path,
     case: DecompCase,
-    id_map: DecompIdMap,
+    hydros: Alignment,
     novomodelo_output_dir: Path,
     probabilities: pl.DataFrame,
-    names: Mapping[int, str],
 ) -> OperatingPointComparison | None:
     """Compare both models at their per-block operating points.
 
     *probabilities* is the source model's ``(estagio, cenario,
     probabilidade)`` tree; when empty, each stage's scenarios weigh equally.
-    *names* maps Novomodelo hydro ids to plant names. ``None`` when either run has
-    no per-block hydro operation. The FPHA frames are empty when either model
-    fitted no planes.
+    A plant only one side has keeps that side's plane counts in the metrics
+    and gets its own rows in the split, fit-input and slice frames; the
+    surfaces, tie shares and masked values hold the pairs. ``None`` when either
+    run has no per-block hydro operation. The FPHA frames are empty when either
+    model fitted no planes.
     """
     usih = read_or_note(
         read_dec_oper_usih, "dec_oper_usih.csv", decomp_dir, DEC_OPER_USIH_EFFECT
@@ -128,31 +139,30 @@ def compare_operating_points(
     if sist is None:
         return None
     eff, _ = build_effective_cadastro(case.dadger, case.hidr, case.calendar)
-    code_to_novomodelo = {
-        code: id_map.hydro_id(code) for code in id_map.operated_hydro_codes
-    }
-    source = _source_points(usih, sist, code_to_novomodelo, eff, probabilities)
-    novomodelo = novomodelo_points(
-        novomodelo_output_dir,
-        {hydro_id: code for code, hydro_id in code_to_novomodelo.items()},
+    paired = {pair.code: pair.label for pair in hydros.pairs}
+    source_codes = [*paired, *(plant.code for plant in hydros.only_in_reference)]
+    case_codes = [*paired, *(plant.code for plant in hydros.only_in_compared)]
+    source = _source_points(
+        usih, sist, {c: c for c in source_codes}, eff, probabilities
     )
+    novomodelo = novomodelo_points(novomodelo_output_dir, {c: c for c in case_codes})
     if source.is_empty() or novomodelo.is_empty():
         return None
     source, novomodelo = flag_ties(source, novomodelo)
+    paired_source = points_of(source, paired)
+    paired_novomodelo = points_of(novomodelo, paired)
     return OperatingPointComparison(
         **_fpha_frames(
             decomp_dir,
             case,
-            id_map,
-            code_to_novomodelo,
+            hydros,
             eff,
             novomodelo_output_dir,
             source,
             novomodelo,
-            names,
         ),
-        tie_share=tie_share(source, novomodelo),
-        masked_hydro=masked_hydro(source, novomodelo, names),
+        tie_share=tie_share(paired_source, paired_novomodelo),
+        masked_hydro=masked_hydro(paired_source, paired_novomodelo, paired),
     )
 
 
@@ -257,13 +267,11 @@ def _source_points(
 def _fpha_frames(
     decomp_dir: Path,
     case: DecompCase,
-    id_map: DecompIdMap,
-    code_to_novomodelo: dict[int, int],
+    hydros: Alignment,
     eff: EffectiveCadastro,
     novomodelo_output_dir: Path,
     source: pl.DataFrame,
     novomodelo: pl.DataFrame,
-    names: Mapping[int, str],
 ) -> dict[str, pl.DataFrame]:
     """The :class:`OperatingPointComparison` FPHA fields; empty when either
     model fitted no planes."""
@@ -303,14 +311,15 @@ def _fpha_frames(
             ["hydro_id", "stage_id"], as_dict=True
         ).items()
     }
+    paired = {pair.code: pair.label for pair in hydros.pairs}
+    reference_only = {plant.code: plant.name for plant in hydros.only_in_reference}
+    compared_only = {plant.code: plant.name for plant in hydros.only_in_compared}
     pairs = {
-        (code, stage)
-        for code, stage in source_by_key
-        if code in code_to_novomodelo
-        and (code_to_novomodelo[code], stage) in novomodelo_by_key
+        key for key in source_by_key if key[0] in paired and key in novomodelo_by_key
     }
+    lone = {key for key in source_by_key if key[0] in reference_only}
     hydraulics, links, gauge_links = _plant_hydraulics(
-        case, id_map, {code for code, _ in pairs}, eff
+        case, case.id_map, {code for code, _ in pairs | lone}, eff
     )
     unfilled: list[tuple[int, int, int]] = []
     for target, plant, _ in gauge_links.iter_rows():
@@ -334,7 +343,7 @@ def _fpha_frames(
             sum(n for _, _, n in unfilled),
             len(unfilled),
         )
-    missing = sorted({code for code, _ in pairs if code not in hydraulics})
+    missing = sorted({code for code, _ in pairs | lone if code not in hydraulics})
     if missing:
         _LOG.info(
             "No tailrace curve for plants %s; their FPHA is left out of the "
@@ -342,58 +351,97 @@ def _fpha_frames(
             missing,
         )
     pairs = {(code, stage) for code, stage in pairs if code in hydraulics}
-    if not pairs:
-        return {}
+    lone = {(code, stage) for code, stage in lone if code in hydraulics}
 
     windows = {} if eco is None else _fit_windows(eco)
-    model = SourceProductionModel(
-        planes={key: source_by_key[key] for key in pairs},
-        windows=windows,
-        hydraulics=hydraulics,
-        physics={
-            (code, stage): StagePhysics(
-                cota=tuple(eff.cota_polynomial(code, stage)),
-                rho_esp=eff.value(code, "produtibilidade_especifica", stage),
-                losses=eff.value(code, "perdas", stage),
-                max_generation_mw=window_gh_max(windows, code, stage),
+
+    def _model(keys: set[tuple[int, int]]) -> SourceProductionModel:
+        return SourceProductionModel(
+            planes={key: source_by_key[key] for key in keys},
+            windows=windows,
+            hydraulics=hydraulics,
+            physics={
+                (code, stage): StagePhysics(
+                    cota=tuple(eff.cota_polynomial(code, stage)),
+                    rho_esp=eff.value(code, "produtibilidade_especifica", stage),
+                    losses=eff.value(code, "perdas", stage),
+                    max_generation_mw=window_gh_max(windows, code, stage),
+                )
+                for code, stage in keys
+            },
+            downstream={
+                (code, stage): eff.downstream_plant(code, stage) or None
+                for code, stage in keys
+            },
+            cota=eff.cota_polynomial,
+            links=links,
+            gauge_links=gauge_links,
+        )
+
+    printed = read_or_note(
+        read_dec_desvfpha,
+        "dec_desvfpha.rvN",
+        decomp_dir,
+        _DEC_DESVFPHA_EFFECT,
+        note_missing=False,
+    )
+    parts: list[ProductivityFrames] = []
+    source_eval = pl.DataFrame()
+    if pairs:
+        model = _model(pairs)
+        source_eval, novomodelo_eval = evaluate_both_models(
+            source, novomodelo, model, novomodelo_by_key, novomodelo_output_dir
+        )
+        parts.append(
+            productivity_frames(
+                source_eval,
+                novomodelo_eval,
+                model,
+                novomodelo_by_key,
+                novomodelo_output_dir,
+                _exact_check(printed, eff, model),
+                paired,
             )
-            for code, stage in pairs
-        },
-        downstream={
-            (code, stage): eff.downstream_plant(code, stage) or None
-            for code, stage in pairs
-        },
-        cota=eff.cota_polynomial,
-        links=links,
-        gauge_links=gauge_links,
+        )
+    if lone:
+        model = _model(lone)
+        parts.append(
+            source_only_frames(
+                evaluate_source_model(source, model),
+                model,
+                _exact_check(printed, eff, model),
+                reference_only,
+            )
+        )
+    if not points_of(novomodelo, compared_only).is_empty():
+        parts.append(
+            novomodelo_only_frames(
+                novomodelo, novomodelo_by_key, novomodelo_output_dir, compared_only
+            )
+        )
+
+    frames = joined_frames(*parts)
+    metrics: list[pl.DataFrame] = []
+    if pairs:
+        paired_metrics, frames["surface"], frames["spill"] = build_fpha_comparison(
+            _folded_source_planes(source_planes, source_eval, pairs),
+            None if eco is None else _source_grid(eco, hydraulics),
+            novomodelo_planes,
+            {code: code for code in paired},
+            paired,
+        )
+        metrics.append(paired_metrics)
+    metrics.extend(
+        one_sided_plant_metrics(
+            hydros,
+            source_planes.select("code", "stage"),
+            novomodelo_planes.select(
+                pl.col("hydro_id").alias("code"), pl.col("stage_id").alias("stage")
+            ),
+        )
     )
-    source_eval, novomodelo_eval = evaluate_both_models(
-        source, novomodelo, model, novomodelo_by_key, novomodelo_output_dir
-    )
-    split, fit_inputs, slices = productivity_frames(
-        source_eval,
-        novomodelo_eval,
-        model,
-        novomodelo_by_key,
-        novomodelo_output_dir,
-        _exact_check(decomp_dir, eff, model),
-        names,
-    )
-    metrics, surface, spill = build_fpha_comparison(
-        _folded_source_planes(source_planes, source_eval, pairs),
-        None if eco is None else _source_grid(eco, hydraulics),
-        novomodelo_planes,
-        code_to_novomodelo,
-        names,
-    )
-    return {
-        "split": split,
-        "fit_inputs": fit_inputs,
-        "slices": slices,
-        "metrics": metrics,
-        "surface": surface,
-        "spill": spill,
-    }
+    frames["metrics"] = pl.concat(metrics, how="diagonal")
+    return frames
 
 
 def _fit_windows(eco: pl.DataFrame) -> dict[tuple[int, int], FitWindow]:
@@ -501,20 +549,15 @@ def _plant_hydraulics(
 
 
 def _exact_check(
-    decomp_dir: Path, eff: EffectiveCadastro, model: SourceProductionModel
+    printed: pl.DataFrame | None,
+    eff: EffectiveCadastro,
+    model: SourceProductionModel,
 ) -> dict[tuple[int, int], float]:
     """``{(code, stage): max |exact − printed FPH|}`` over the source model's
-    printed deviation points, with its printed storage, flows, ``VU`` lateral
-    flow, ``VA`` gauge flow and the downstream plant's printed forebay; empty
-    without the table.
+    printed deviation points (``dec_desvfpha``), with its printed storage,
+    flows, ``VU`` lateral flow, ``VA`` gauge flow and the downstream plant's
+    printed forebay; empty without the table.
     """
-    printed = read_or_note(
-        read_dec_desvfpha,
-        "dec_desvfpha.rvN",
-        decomp_dir,
-        _DEC_DESVFPHA_EFFECT,
-        note_missing=False,
-    )
     if printed is None:
         return {}
     keys = ["estagio", "no", "patamar"]

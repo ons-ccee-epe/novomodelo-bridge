@@ -16,9 +16,9 @@ from novomodelo_bridge.comparators.code_alignment import (
     LineEnds,
     align_by_code,
     align_lines,
+    line_entity_ids,
 )
 from novomodelo_bridge.comparators.model import ResultComparison, SideValue
-from novomodelo_bridge.comparators.newave.alignment import line_entity_ids
 from novomodelo_bridge.comparators.newave.results import (
     _compare_lines,
     _compare_system_spillage,

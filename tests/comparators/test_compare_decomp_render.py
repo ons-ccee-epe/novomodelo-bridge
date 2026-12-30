@@ -19,7 +19,12 @@ import pytest
 from typer.testing import CliRunner
 
 from novomodelo_bridge.core.errors import FieldParseError
-from tests.conftest import _empty_fake_dataset, _fake_dataset, finished_run
+from tests.conftest import (
+    _empty_fake_dataset,
+    _fake_dataset,
+    empty_alignment,
+    finished_run,
+)
 
 if TYPE_CHECKING:
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
@@ -60,7 +65,7 @@ def _two_variable_dataset() -> ComparisonDataset:
         ),
     ]
     dataset = build_results_dataset(results, PercentileData(), 1e-2)
-    dataset.metadata["unmapped"] = {"hydro": [], "thermal": [], "bus": []}
+    dataset.metadata["unmapped"] = [86, 224]
     return dataset
 
 
@@ -85,6 +90,10 @@ def _invoke(argv_tail: list[str], monkeypatch: pytest.MonkeyPatch, deck: Path) -
     monkeypatch.setattr(
         "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
         lambda *_args, **_kwargs: _two_variable_dataset(),
+    )
+    monkeypatch.setattr(
+        "novomodelo_bridge.comparators.decomp.results.align_case_entities",
+        lambda *_a: empty_alignment(),
     )
     argv = [
         "compare",
@@ -164,6 +173,10 @@ class TestCompareDecompCommand:
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
             lambda *_args, **_kwargs: resolved_dataset,
         )
+        monkeypatch.setattr(
+            "novomodelo_bridge.comparators.decomp.results.align_case_entities",
+            lambda *_a: empty_alignment(),
+        )
         return CliRunner().invoke(app, argv)
 
     def test_renders_headline_and_exits_zero(
@@ -228,6 +241,7 @@ class TestCompareDecompCommand:
             "summary",
             "diagnostics",
         ]
+        assert payload["schema_version"] == 3
         assert payload["command"] == "compare decomp"
         assert payload["status"] == "mismatch"
         summary = payload["summary"]
@@ -259,7 +273,7 @@ class TestCompareDecompCommand:
             "generation_mw",
             "turbined_m3s",
         }
-        assert summary["unmapped"]["thermal"] == [86, 224]
+        assert summary["unmapped"] == [86, 224]
 
     def test_json_status_is_ok_when_dataset_reports_all_close(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

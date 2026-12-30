@@ -15,8 +15,8 @@ import pandas as pd
 import pytest
 
 from novomodelo_bridge.comparators.alignment_findings import TWIN_WARNING_REASON
+from novomodelo_bridge.comparators.code_alignment import SystemAlignment
 from novomodelo_bridge.comparators.newave.alignment import (
-    NewaveAlignment,
     align_case_entities,
     deck_entity_names,
     plants_left_out,
@@ -138,7 +138,7 @@ def _built(
     *,
     drop: tuple[str, ...] = (),
     lines: tuple[tuple[str, int, int], ...] = _DECK_LINES,
-) -> tuple[AsymmetricScenario, NewaveAlignment]:
+) -> tuple[AsymmetricScenario, SystemAlignment]:
     scenario = asymmetric_scenario(deck_entity_names(case))
     output = build_solved_case(case_dir, solved_case_spec(scenario.compared, lines))
     for directory in drop:
@@ -146,7 +146,7 @@ def _built(
     return scenario, align_case_entities(case, output)
 
 
-def _families(aligned: NewaveAlignment) -> dict[str, Alignment]:
+def _families(aligned: SystemAlignment) -> dict[str, Alignment]:
     return dict(
         zip(FAMILIES, (aligned.hydros, aligned.thermals, aligned.buses), strict=True)
     )

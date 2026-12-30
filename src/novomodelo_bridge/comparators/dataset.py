@@ -116,9 +116,11 @@ class RenderInputs:
     fallback without an error.
 
     ``one_sided`` holds the values of the entities only one side has, which
-    are in neither ``results`` nor the summary.
+    are in neither ``results`` nor the summary. ``unmatched`` holds the values
+    of paired entities that one side lacks, which only the aggregate charts
+    read.
 
-    ``results`` and ``one_sided`` are typed under ``TYPE_CHECKING`` so this
+    ``results``, ``one_sided`` and ``unmatched`` are typed under ``TYPE_CHECKING`` so this
     module stays a leaf: it never imports ``results.py`` at runtime (see the
     module docstring).
     """
@@ -169,6 +171,7 @@ class RenderInputs:
     results: list[ResultComparison] = field(default_factory=list)
     thermal: pl.DataFrame = field(default_factory=pl.DataFrame)
     tie_share: pl.DataFrame = field(default_factory=pl.DataFrame)
+    unmatched: list[SideValue] = field(default_factory=list)
 
 
 @dataclass
@@ -261,8 +264,8 @@ class ComparisonDataset:
         values pass through; ``pl.DataFrame`` values are wrapped as
         ``{"__frame__": "polars", "records": [...]}``; any other value raises
         :class:`TypeError` naming its key. ``render``'s
-        frame fields serialize the same way; its ``results`` and ``one_sided``
-        fields serialize as lists of :func:`dataclasses.asdict` records (see
+        frame fields serialize the same way; its ``results``, ``one_sided`` and
+        ``unmatched`` fields serialize as lists of :func:`dataclasses.asdict` records (see
         :func:`_render_to_json`).
 
         Note:
@@ -440,12 +443,15 @@ def _metadata_from_json(view: Mapping[str, object]) -> dict[str, object]:
     return meta
 
 
+_RECORD_LIST_FIELDS = ("results", "one_sided", "unmatched")
+
+
 def _render_to_json(render: RenderInputs) -> dict[str, object]:
     """Build the JSON-serializable view of a :class:`RenderInputs`.
 
     Reuses :func:`_metadata_to_json`'s frame-wrapping for every ``pl``
-    frame field. The two record lists (``results`` and ``one_sided``) are
-    neither JSON-native nor frames, so each record is flattened via
+    frame field. The record lists (:data:`_RECORD_LIST_FIELDS`) are neither
+    JSON-native nor frames, so each record is flattened via
     :func:`dataclasses.asdict` first — both record types are flat frozen
     dataclasses of JSON-native scalars.
 
@@ -459,7 +465,7 @@ def _render_to_json(render: RenderInputs) -> dict[str, object]:
     raw: dict[str, object] = {}
     for render_field in fields(RenderInputs):
         value = getattr(render, render_field.name)
-        if render_field.name in ("results", "one_sided"):
+        if render_field.name in _RECORD_LIST_FIELDS:
             raw[render_field.name] = [asdict(r) for r in value]
         else:
             raw[render_field.name] = value
@@ -472,8 +478,8 @@ def _render_from_json(view: Mapping[str, object]) -> RenderInputs:
     Inverse of :func:`_render_to_json`: reuses :func:`_metadata_from_json` to
     rebuild every frame field, restores ``int`` keys on the three
     :data:`_INT_KEYED_RENDER_FIELDS` dicts (JSON stringified them), then
-    reconstructs the ``results`` and ``one_sided`` records. A view without one
-    of those two keys yields an empty list for it. The import is local to keep
+    reconstructs the :data:`_RECORD_LIST_FIELDS` records. A view without one
+    of those keys yields an empty list for it. The import is local to keep
     this module a leaf (see the module docstring).
 
     Args:
@@ -483,7 +489,7 @@ def _render_from_json(view: Mapping[str, object]) -> RenderInputs:
         The reconstructed :class:`RenderInputs`.
 
     Raises:
-        TypeError: If ``results`` or ``one_sided`` (or one of their records) is
+        TypeError: If a record list (or one of its records) is
             malformed, or a wrapped frame entry declares an unknown frame type;
             the message names the offending key.
     """
@@ -499,6 +505,7 @@ def _render_from_json(view: Mapping[str, object]) -> RenderInputs:
 
     raw["results"] = _records(raw, "results", ResultComparison)
     raw["one_sided"] = _records(raw, "one_sided", _side_value)
+    raw["unmatched"] = _records(raw, "unmatched", _side_value)
 
     # raw is dict[str, object]; ty can't narrow each value to its field's
     # tighter type without a per-field cast.

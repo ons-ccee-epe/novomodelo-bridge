@@ -493,6 +493,7 @@ def _invoke(*argv: Path | str) -> tuple[int, dict[str, Any]]:
     )
     document = json.loads(result.stdout, parse_constant=_reject_constant)
     assert list(document) == _ENVELOPE_KEYS
+    assert document["schema_version"] == 3
     assert document["command"] == "compare novomodelo"
     return result.exit_code, document
 

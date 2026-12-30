@@ -5,20 +5,22 @@ from __future__ import annotations
 import dataclasses
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import polars as pl
 import pytest
 
+from novomodelo_bridge.comparators.code_alignment import (
+    CodedEntity,
+    SystemEntities,
+    align_systems,
+)
 from novomodelo_bridge.comparators.decomp.ree_energy import EnergyCredit, ReeEnergyRule
 from novomodelo_bridge.comparators.decomp.results import _AlignedDecompFrames
 from novomodelo_bridge.core.units import C_M3S2HM3
 from novomodelo_bridge.decomp.converters.network import DecompDeficitCurves
 from novomodelo_bridge.decomp.id_map import DecompIdMap
 from tests.conftest import _FakeDadger, make_decomp_case
-
-if TYPE_CHECKING:
-    from novomodelo_bridge.comparators.dataset import ComparisonDataset
 
 
 def _patch_deficit_readers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -125,7 +127,14 @@ def _aligned_fixture() -> _AlignedDecompFrames:
     novomodelo_bus = pl.DataFrame(
         {"entity_id": [1], "stage_id": [0], "deficit_mw": [0.0], "spot_price": [44.0]}
     )
+    entities = SystemEntities(
+        hydros=[CodedEntity(10, "A", 1), CodedEntity(20, "B", 1)],
+        thermals=[CodedEntity(5, "T", 1)],
+        buses=[CodedEntity(1, "SE")],
+        lines=[],
+    )
     return _AlignedDecompFrames(
+        alignment=align_systems(entities, entities),
         source_hydro=source_hydro,
         source_thermal=source_thermal,
         source_bus=source_bus,
@@ -289,14 +298,6 @@ def _extract_tab_content(html: str, tab_id: str) -> str:
 
     match = re.search(rf'id="{tab_id}".*?(?=id="tab-|\Z)', html, re.S)
     return match.group(0) if match else ""
-
-
-def _unmapped_codes(dataset: ComparisonDataset, level: str) -> object:
-    """The ``dataset.metadata["unmapped"][level]`` entry, narrowing the ``object``
-    side-table to the per-level mapping first."""
-    unmapped = dataset.metadata["unmapped"]
-    assert isinstance(unmapped, dict)
-    return unmapped[level]
 
 
 #: Hours of every stage `_write_generic_constraints_case` declares: a DECOMP

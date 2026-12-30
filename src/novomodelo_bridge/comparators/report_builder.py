@@ -139,10 +139,16 @@ def _results_summary_from_dataset(dataset: ComparisonDataset) -> ResultsSummary:
     )
 
 
+def _aggregate_values(dataset: ComparisonDataset) -> list[SideValue]:
+    """What the aggregate charts add to one side beside the paired rows."""
+    return [*dataset.render.one_sided, *dataset.render.unmatched]
+
+
 def _ordered_real_buses(
     bus_meta: dict[int, dict], nw_bus_names: dict[int, str]
 ) -> list[tuple[int, int, str]]:
-    """The buses matched by name, as ``(source code, Novomodelo bus id, name)``.
+    """The buses matched by name, as ``(source code, Novomodelo bus id, name)``;
+    a bus whose id is the source code takes it over another of the same name.
 
     Real submarkets only, fixed order for a clean 2x2 (fictitious/transhipment
     buses — NEWAVE NOFICT*, DECOMP FC/IV — are excluded, never faceted).
@@ -153,7 +159,8 @@ def _ordered_real_buses(
     matched: dict[int, tuple[int, str]] = {}
     for nw_code, raw_name in nw_bus_names.items():
         nw_name = raw_name.strip().upper()
-        cid = novomodelo_name_to_id.get(nw_name)
+        same_code = str(bus_meta.get(nw_code, {}).get("name", "")).strip().upper()
+        cid = nw_code if same_code == nw_name else novomodelo_name_to_id.get(nw_name)
         if cid is not None:
             matched[nw_code] = (cid, nw_name)
 
@@ -1020,7 +1027,7 @@ def _build_system_tab(
                     reference_label,
                     names=names,
                     transition=transition,
-                    one_sided=dataset.render.one_sided,
+                    one_sided=_aggregate_values(dataset),
                 )
             ),
             section_title("Net Import by Bus"),
@@ -1340,6 +1347,7 @@ def _build_hydro_operation_tab(
                     names=names,
                     transition=transition,
                     one_sided=dataset.render.one_sided,
+                    unmatched=dataset.render.unmatched,
                 )
             )
         )
@@ -1382,7 +1390,7 @@ def _build_hydro_operation_tab(
                     reference_label,
                     names=names,
                     transition=transition,
-                    one_sided=dataset.render.one_sided,
+                    one_sided=_aggregate_values(dataset),
                 )
             )
         )
@@ -1416,7 +1424,7 @@ def _build_thermal_operation_tab(
                     reference_label,
                     names=names,
                     transition=transition,
-                    one_sided=dataset.render.one_sided,
+                    one_sided=_aggregate_values(dataset),
                 )
             ),
         ]

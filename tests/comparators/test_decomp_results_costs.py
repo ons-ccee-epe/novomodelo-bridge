@@ -1001,7 +1001,7 @@ def test_a_partial_relato_costs_only_the_sections_of_its_missing_tables(
         nw_costs, nw_sin, _gnl = _cost_frames(tmp_path, {})
         probabilities = _scenario_probabilities(tmp_path)
         convergence = _decomp_convergence_frame(tmp_path)
-        ree, _ = _ree_result_comparisons(
+        ree = _ree_result_comparisons(
             (case := make_decomp_case(tmp_path, id_map=_ree_id_map())),
             case.id_map,
             tmp_path,

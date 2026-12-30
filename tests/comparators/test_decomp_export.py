@@ -31,8 +31,8 @@ def _make_decomp_dataset() -> ComparisonDataset:
     """A small validated dataset shaped like ``build_decomp_dataset``'s output.
 
     One hydro-generation row and one thermal-generation row, plus a
-    DECOMP-flavoured ``unmapped`` metadata entry (entities present in the
-    deck's own outputs that the id map could not resolve into Novomodelo ids).
+    DECOMP-flavoured ``unmapped`` metadata entry (the codes of the deck plants
+    the case leaves out).
     """
     tidy = pl.DataFrame(
         {
@@ -66,7 +66,7 @@ def _make_decomp_dataset() -> ComparisonDataset:
         schema=SUMMARY_SCHEMA,
     )
     metadata: dict[str, object] = {
-        "unmapped": {"hydro": [], "thermal": [86, 224], "bus": []},
+        "unmapped": [86, 224],
     }
     dataset = ComparisonDataset(tidy=tidy, summary=summary, metadata=metadata)
     dataset.validate()
@@ -101,7 +101,7 @@ def test_write_artifacts_emits_expected_files(tmp_path: Path) -> None:
 
 def test_unmapped_provenance_survives_in_metadata_json(tmp_path: Path) -> None:
     """The DECOMP-specific concern: ``dataset.metadata["unmapped"]`` (the
-    per-level unresolved entity codes) is not DECOMP-shaped export state — it
+    plants the case leaves out) is not DECOMP-shaped export state — it
     rides the dataset's own generic ``metadata.json`` serialization, exactly
     like every other metadata key."""
     dataset = _make_decomp_dataset()
@@ -118,7 +118,7 @@ def test_unmapped_provenance_survives_in_metadata_json(tmp_path: Path) -> None:
     )
 
     metadata = json.loads((out / "metadata.json").read_text(encoding="utf-8"))
-    assert metadata["unmapped"] == {"hydro": [], "thermal": [86, 224], "bus": []}
+    assert metadata["unmapped"] == [86, 224]
 
 
 def test_manifest_records_command_tolerance_and_artifacts(tmp_path: Path) -> None:
@@ -197,7 +197,7 @@ def test_empty_dataset_still_writes_typed_artifacts(tmp_path: Path) -> None:
     empty_dataset = ComparisonDataset(
         tidy=pl.DataFrame(schema=TIDY_SCHEMA),
         summary=pl.DataFrame(schema=SUMMARY_SCHEMA),
-        metadata={"unmapped": {"hydro": [], "thermal": [], "bus": []}},
+        metadata={"unmapped": []},
     )
     out = tmp_path / "artifacts"
 
@@ -215,5 +215,5 @@ def test_empty_dataset_still_writes_typed_artifacts(tmp_path: Path) -> None:
     assert (out / "summary.parquet").exists()
     assert (out / "comparison.json").exists()
     metadata = json.loads((out / "metadata.json").read_text(encoding="utf-8"))
-    assert metadata["unmapped"] == {"hydro": [], "thermal": [], "bus": []}
+    assert metadata["unmapped"] == []
     assert manifest.artifacts == sorted(manifest.artifacts)

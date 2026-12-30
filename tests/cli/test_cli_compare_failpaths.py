@@ -34,7 +34,7 @@ from novomodelo_bridge.novomodelo.case_io import CONVERSION_MANIFEST_FILE
 from tests.conftest import (
     DECOMP_MINI_DECK,
     NEWAVE_MINI_DECK,
-    empty_newave_alignment,
+    empty_alignment,
     finished_run,
     finished_run_copy,
     make_nw_files,
@@ -87,7 +87,14 @@ def _patch_compare_context(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(
         "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
-        lambda *_a: empty_newave_alignment(),
+        lambda *_a: empty_alignment(),
+    )
+
+
+def _patch_decomp_alignment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "novomodelo_bridge.comparators.decomp.results.align_case_entities",
+        lambda *_a: empty_alignment(),
     )
 
 
@@ -117,7 +124,7 @@ def _fake_decomp_dataset() -> ComparisonDataset:
     """:func:`_fake_results_dataset` plus the ``unmapped`` metadata the DECOMP
     summary reads."""
     dataset = _fake_results_dataset()
-    dataset.metadata["unmapped"] = {"hydro": [], "thermal": [], "bus": []}
+    dataset.metadata["unmapped"] = []
     return dataset
 
 
@@ -448,6 +455,7 @@ class TestCompareDecompReadError:
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
             self._raise_read_error,
         )
+        _patch_decomp_alignment(monkeypatch)
 
         code, stdout, stderr = _invoke_main(
             ["compare", "decomp", str(decomp_mini_run), str(tmp_path), "--json"],
@@ -470,6 +478,7 @@ class TestCompareDecompReadError:
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
             self._raise_read_error,
         )
+        _patch_decomp_alignment(monkeypatch)
 
         code, stdout, stderr = _invoke_main(
             ["compare", "decomp", str(decomp_mini_run), str(tmp_path)],
@@ -482,9 +491,9 @@ class TestCompareDecompReadError:
 
 
 class TestCompareDecompCaseIdentity:
-    """``compare decomp`` pairs the deck and the case by name, and refuses a
-    case converted from another deck (exit 2) before it builds any
-    comparison."""
+    """``compare decomp`` pairs the deck and the case by code, and refuses a case
+    numbered by position or a run output of an earlier conversion (exit 2) before
+    it builds any comparison."""
 
     @pytest.fixture(scope="class")
     @classmethod
@@ -512,7 +521,41 @@ class TestCompareDecompCaseIdentity:
     def _fake_dataset(*_args: object, **_kwargs: object) -> ComparisonDataset:
         return _fake_decomp_dataset()
 
-    def test_case_converted_from_another_deck_exits_2(
+    def _compare_json(
+        self, deck: Path, output_dir: Path, monkeypatch: pytest.MonkeyPatch, build: Any
+    ) -> tuple[int, dict[str, Any]]:
+        monkeypatch.setattr(
+            "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset", build
+        )
+        code, stdout, _ = _invoke_main(
+            ["compare", "decomp", str(deck), str(output_dir), "--json"], monkeypatch
+        )
+        return code, json.loads(stdout)
+
+    def test_case_with_a_renamed_hydro_is_compared_and_noted(
+        self,
+        decomp_mini_run: Path,
+        converted_case: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        output_dir = self._output_dir(converted_case, tmp_path)
+        renamed = _case_hydro_ids(output_dir)[0]
+
+        def _rename(hydros: list[dict[str, Any]]) -> None:
+            hydros[0]["name"] = "ANOTHER-DECK-PLANT"
+
+        _edit_case_hydros(output_dir, _rename)
+
+        code, document = self._compare_json(
+            decomp_mini_run, output_dir, monkeypatch, self._fake_dataset
+        )
+
+        assert code == 0
+        [row] = _table_rows(document, "entity-renamed")
+        assert (row[0], row[2], row[3]) == (renamed, "hydro", "ANOTHER-DECK-PLANT")
+
+    def test_case_with_two_hydros_of_one_name_is_compared(
         self,
         decomp_mini_run: Path,
         converted_case: Path,
@@ -521,29 +564,60 @@ class TestCompareDecompCaseIdentity:
     ) -> None:
         output_dir = self._output_dir(converted_case, tmp_path)
 
-        def _rename(hydros: list[dict[str, Any]]) -> None:
-            hydros[0]["name"] = "ANOTHER-DECK-PLANT"
+        def _repeat_a_name(hydros: list[dict[str, Any]]) -> None:
+            hydros[1]["name"] = hydros[0]["name"]
 
-        _edit_case_hydros(output_dir, _rename)
-        monkeypatch.setattr(
-            "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
-            self._never_built,
+        _edit_case_hydros(output_dir, _repeat_a_name)
+
+        code, document = self._compare_json(
+            decomp_mini_run, output_dir, monkeypatch, self._fake_dataset
         )
 
-        code, stdout, _ = _invoke_main(
-            ["compare", "decomp", str(decomp_mini_run), str(output_dir), "--json"],
-            monkeypatch,
+        assert code == 0
+        [row] = _table_rows(document, "entity-renamed")
+        assert row[0] == _case_hydro_ids(output_dir)[1]
+
+    def test_output_without_a_case_notes_a_hydro_only_the_run_has(
+        self,
+        decomp_mini_run: Path,
+        converted_case: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        output_dir = tmp_path / "output"
+        _write_run_hydros(
+            output_dir, [*_case_hydro_ids(converted_case / "output"), 999]
+        )
+
+        code, document = self._compare_json(
+            decomp_mini_run, output_dir, monkeypatch, self._fake_dataset
+        )
+
+        assert code == 0
+        rows = _table_rows(document, "entity-one-sided")
+        assert [row for row in rows if row[3] == "Novomodelo"] == [
+            [999, "999", "hydro", "Novomodelo"]
+        ]
+
+    def test_run_output_holding_a_hydro_the_case_lacks_exits_2(
+        self,
+        decomp_mini_run: Path,
+        converted_case: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        output_dir = self._output_dir(converted_case, tmp_path)
+        _write_run_hydros(output_dir, [*_case_hydro_ids(output_dir), 999])
+
+        code, document = self._compare_json(
+            decomp_mini_run, output_dir, monkeypatch, self._never_built
         )
 
         assert code == 2
-        document = json.loads(stdout)
-        assert document["status"] == "error"
         [diagnostic] = [
             d for d in document["diagnostics"] if d["code"] == "case-deck-mismatch"
         ]
-        assert "hydro plant names differ" in diagnostic["summary"]
-        assert "ANOTHER-DECK-PLANT" in diagnostic["summary"]
-        assert "the deck the case was converted from" in diagnostic["remediation"]
+        assert "[999]" in diagnostic["summary"]
 
     def test_case_recorded_before_0_24_exits_2(
         self,
@@ -659,10 +733,6 @@ class TestCompareDecompCaseIdentity:
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset",
             self._fake_dataset,
-        )
-        monkeypatch.setattr(
-            "novomodelo_bridge.decomp.case_identity.deck_entity_names",
-            self._never_built,
         )
         _fail_if_thermals_or_buses_are_read(monkeypatch)
 
@@ -1024,6 +1094,7 @@ def test_compare_decomp_exits_1_on_the_source_and_2_on_the_output(
     monkeypatch.setattr(
         "novomodelo_bridge.comparators.decomp.results.build_decomp_dataset", fail
     )
+    _patch_decomp_alignment(monkeypatch)
 
     code, stdout, _ = _invoke_main(
         ["compare", "decomp", str(decomp_mini_run), str(tmp_path), "--json"],
@@ -1202,7 +1273,7 @@ class TestCompareNewaveSetupFindings:
 
         def _align_with_a_lone_plant(*_args: object) -> object:
             lone = align_by_code("hydro", [CodedEntity(7, "LONE")], [])
-            return replace(empty_newave_alignment(), hydros=lone)
+            return replace(empty_alignment(), hydros=lone)
 
         def _raise_read_error(*_args: object, **_kwargs: object) -> object:
             raise NovomodeloReadError("bad parquet partition")

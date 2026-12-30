@@ -4,8 +4,8 @@ took the deck's codes, and read one converted after.
 Each module fixture builds the same solved case twice from the mini deck's
 names: once numbered by deck code, once by position in ascending code order (the
 transhipment bus last). The command runs on both, with nothing of the
-comparison patched but the source model's result tables. ``compare newave`` also
-runs on a case whose entities differ from the deck's.
+comparison patched but the source model's result tables. Both commands also run
+on a case whose entities differ from the deck's.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from novomodelo_bridge.cli import app
 from novomodelo_bridge.comparators.newave.alignment import (
     deck_entity_names as newave_deck_names,
 )
+from novomodelo_bridge.comparators.newave.readers import read_newave_net_load
 from novomodelo_bridge.core.case_identity import EntityNames
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.case_identity import (
@@ -116,6 +117,59 @@ def _assert_refused(run: _Run) -> None:
     codes = [d["code"] for d in run.envelope["diagnostics"]]
     assert "case-numbered-by-position" in codes
     assert not run.comparison.exists()
+
+
+def _tab(run: _Run, tab: str) -> str:
+    report = run.comparison.with_name("report.html")
+    return _extract_tab_content(report.read_text(encoding="utf-8"), tab)
+
+
+def _chart(html: str, title: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    return next(
+        (traces, layout)
+        for traces, layout in plotly_payloads(html)
+        if layout.get("title", {}).get("text") == title
+    )
+
+
+def _first_stage(html: str, title: str) -> dict[str, float]:
+    """The first-stage value of each line of the chart *title*."""
+    traces, _ = _chart(html, title)
+    return {trace["name"]: trace["y"][0] for trace in traces if "fill" not in trace}
+
+
+def _panel(html: str, title: str, panel: str) -> dict[str, list[float]]:
+    """The values of each line of one panel of the faceted chart *title*."""
+    traces, layout = _chart(html, title)
+    axis = next(
+        key.removeprefix("yaxis")
+        for key, value in layout.items()
+        if key.startswith("yaxis") and value["title"]["text"] == panel
+    )
+    return {
+        trace["name"]: trace["y"]
+        for trace in traces
+        if trace["xaxis"] == f"x{axis}" and "fill" not in trace
+    }
+
+
+def _plant_data(html: str, prefix: str) -> dict[str, dict[str, Any]]:
+    marker = f"var {prefix}Data = "
+    data, _ = json.JSONDecoder().raw_decode(html[html.index(marker) + len(marker) :])
+    return data
+
+
+def _sources(comparison: Path, entity_type: str, name: str) -> list[str]:
+    frame = pl.read_parquet(comparison).filter(
+        (pl.col("entity_type") == entity_type) & (pl.col("entity_name") == name)
+    )
+    return sorted(frame["source"].unique())
+
+
+def _solved_total(base: float, entities: int) -> float:
+    """The first-stage sum over a solved case's entities, whose value at position
+    ``p`` is ``base * (1 + p)``."""
+    return base * entities * (entities + 1) / 2
 
 
 # --- compare newave -----------------------------------------------------------
@@ -245,9 +299,10 @@ def newave_asymmetric(tmp_path_factory: pytest.TempPathFactory) -> _Asymmetric:
     case = NewaveCase.from_directory(NEWAVE_MINI_DECK)
     scenario = asymmetric_scenario(newave_deck_names(case))
     removed = min(scenario.only_in_reference["hydros"])
+    renamed = min(scenario.renamed["hydros"])
     deck = root / "deck"
     shutil.copytree(NEWAVE_MINI_DECK, deck)
-    _write_newave_results(deck, ((removed, 500.0), *_NEWAVE_HYDROS))
+    _write_newave_results(deck, ((removed, 500.0), (renamed, 100.0), *_NEWAVE_HYDROS))
     output = build_solved_case(
         root / "case",
         solved_case_spec(
@@ -327,6 +382,79 @@ def test_compare_newave_gives_energy_balance_panels_to_paired_submarkets_only(
     assert "NORDESTE RENAMED" not in titles
 
 
+def test_compare_newave_sums_every_plant_of_each_side(
+    newave_asymmetric: _Asymmetric,
+) -> None:
+    scenario, run = newave_asymmetric
+
+    hydro = _first_stage(_tab(run, "tab-hydro"), "Hydro Generation (MW)")
+    thermal = _first_stage(_tab(run, "tab-thermal"), "Thermal Generation")
+
+    # The deck's sums hold the plant only NEWAVE has; the case's, its own.
+    assert hydro["NEWAVE"] == 500.0 + 100.0 + 300.0 + 9000.0 + 6000.0
+    assert thermal["NEWAVE"] == 600.0 + 200.0
+    assert hydro["Novomodelo Mean"] == _solved_total(
+        400.0, len(scenario.compared.hydros)
+    )
+    assert thermal["Novomodelo Mean"] == _solved_total(
+        150.0, len(scenario.compared.thermals)
+    )
+
+
+@pytest.mark.parametrize(
+    ("family", "prefix"), [("hydros", "hydro"), ("thermals", "thermal")]
+)
+def test_compare_newave_charts_the_lone_plants_of_each_side(
+    newave_asymmetric: _Asymmetric, family: str, prefix: str
+) -> None:
+    scenario, run = newave_asymmetric
+    tab = _tab(run, f"tab-{prefix}-detail")
+    data = _plant_data(tab, prefix)
+
+    for side, codes, names, series in (
+        ("reference", scenario.only_in_reference, scenario.reference, "nw"),
+        ("compared", scenario.only_in_compared, scenario.compared, "cb"),
+    ):
+        code = min(codes[family])
+        key = f"{code}_{getattr(names, family)[code]}"
+        assert f'data-plant="{key}"' in tab
+        assert data[key]["side"] == side
+        assert data[key][f"generation_mw_{series}"]
+
+
+def test_compare_newave_exports_both_sources_of_a_pair_and_one_of_a_lone_plant(
+    newave_asymmetric: _Asymmetric,
+) -> None:
+    scenario, run = newave_asymmetric
+    for family, kind in (("hydros", "hydro"), ("thermals", "thermal")):
+        added = min(scenario.only_in_compared[family])
+        name = getattr(scenario.compared, family)[added]
+        assert _sources(run.comparison, kind, name) == ["novomodelo"]
+
+    renamed = min(scenario.renamed["hydros"])
+    both = ["newave", "novomodelo"]
+    assert _sources(run.comparison, "hydro", scenario.reference.hydros[renamed]) == both
+    assert _sources(run.comparison, "hydro", scenario.compared.hydros[renamed]) == []
+
+
+def test_compare_newave_draws_a_renamed_submarket_from_both_sides(
+    newave_asymmetric: _Asymmetric,
+) -> None:
+    scenario, run = newave_asymmetric
+    balance = _tab(run, "tab-balance")
+
+    load = _panel(balance, "Net Load (MW)", "NORDESTE")
+    generation = _panel(balance, "Hydro Generation (MW)", "NORDESTE")
+
+    # The deck's submarket 3 beside the case's bus 3, which holds every hydro.
+    deck = NewaveCase.from_directory(NEWAVE_MINI_DECK)
+    deck_load = read_newave_net_load(deck.files).filter(pl.col("newave_code") == 3)
+    assert load["NEWAVE"] == pytest.approx(deck_load.sort("stage")["value"].to_list())
+    assert generation["Novomodelo Median"][0] == _solved_total(
+        400.0, len(scenario.compared.hydros)
+    )
+
+
 # --- compare decomp -----------------------------------------------------------
 
 _DECOMP_LINES = (
@@ -339,6 +467,13 @@ _DECOMP_LINES = (
     ("IV-S", "IV", "S"),
 )
 _DECOMP_STAGES = 4
+_DECOMP_HYDROS = ((6, 500.0), (66, 9000.0), (275, 6000.0))
+_DECOMP_THERMALS = ((1, 640.0), (13, 1350.0))
+_DECOMP_CORRIDORS = (
+    (1, "SE", 3, "NE", 700.0),
+    (4, "N", 1, "SE", 900.0),
+    (1, "SE", None, "IV", 400.0),
+)
 
 
 def _stage_frame(rows: list[dict[str, Any]]) -> pl.DataFrame:
@@ -352,7 +487,13 @@ def _stage_frame(rows: list[dict[str, Any]]) -> pl.DataFrame:
     )
 
 
-def _decomp_results() -> dict[str, pl.DataFrame]:
+def _decomp_results(
+    hydros: tuple[tuple[int, float], ...] = _DECOMP_HYDROS,
+    thermals: tuple[tuple[int, float], ...] = _DECOMP_THERMALS,
+    corridors: tuple[tuple[Any, ...], ...] = _DECOMP_CORRIDORS,
+) -> dict[str, pl.DataFrame]:
+    """DECOMP result tables: ``(plant code, generation in MWmed)`` per plant and
+    ``(from code, from name, to code, to name, MWmed)`` per corridor."""
     hydro = {
         "vazao_defluente_m3s": 0.0,
         "vazao_desviada_m3s": 0.0,
@@ -368,14 +509,11 @@ def _decomp_results() -> dict[str, pl.DataFrame]:
                     "vazao_turbinada_m3s": mw * 2,
                     "volume_util_final_hm3": mw * 3,
                 }
-                for code, mw in ((6, 500.0), (66, 9000.0), (275, 6000.0))
+                for code, mw in hydros
             ]
         ),
         "read_dec_oper_usit": _stage_frame(
-            [
-                {"codigo_usina": code, "geracao_MW": mw}
-                for code, mw in ((1, 640.0), (13, 1350.0))
-            ]
+            [{"codigo_usina": code, "geracao_MW": mw} for code, mw in thermals]
         ),
         "read_dec_oper_sist": _stage_frame(
             [
@@ -393,14 +531,20 @@ def _decomp_results() -> dict[str, pl.DataFrame]:
                     "intercambio_origem_MW": mw,
                     "perdas_MW": 0.0,
                 }
-                for de, de_name, para, para_name, mw in (
-                    (1, "SE", 3, "NE", 700.0),
-                    (4, "N", 1, "SE", 900.0),
-                    (1, "SE", None, "IV", 400.0),
-                )
+                for de, de_name, para, para_name, mw in corridors
             ]
         ),
     }
+
+
+def _patch_decomp_readers(
+    monkeypatch: pytest.MonkeyPatch, results: dict[str, pl.DataFrame]
+) -> None:
+    for reader, frame in results.items():
+        monkeypatch.setattr(
+            f"novomodelo_bridge.comparators.decomp.results.{reader}",
+            lambda *_args, _frame=frame, **_kwargs: _frame,
+        )
 
 
 @pytest.fixture(scope="module")
@@ -415,11 +559,7 @@ def decomp_runs(tmp_path_factory: pytest.TempPathFactory) -> _Comparison:
     )
     runs = {}
     with pytest.MonkeyPatch.context() as monkeypatch:
-        for reader, frame in _decomp_results().items():
-            monkeypatch.setattr(
-                f"novomodelo_bridge.comparators.decomp.results.{reader}",
-                lambda *_args, _frame=frame, **_kwargs: _frame,
-            )
+        _patch_decomp_readers(monkeypatch, _decomp_results())
         for label, by_code in (("by_code", True), ("by_position", False)):
             output = build_solved_case(
                 root / label,
@@ -458,3 +598,181 @@ def test_compare_decomp_compares_a_case_numbered_by_code(
         ("line", "N-SE"),
         ("line", "SE-IV"),
     }
+
+
+# --- compare decomp, sides that differ ----------------------------------------
+
+#: CAMARGOS, FUNIL-GRANDE and SOBRADINHO (on NE) beside the paired plants; the
+#: asymmetric scenario removes CAMARGOS and renames FUNIL-GRANDE.
+_DECOMP_SKEWED_HYDROS = ((1, 100.0), (4, 200.0), (169, 800.0), *_DECOMP_HYDROS)
+#: ANGRA 1, CUIABA CC and T.BAHIA (on NE) beside ANGRA 2.
+_DECOMP_SKEWED_THERMALS = ((12, 30.0), (43, 40.0), *_DECOMP_THERMALS)
+_DECOMP_SKEWED_CORRIDORS = (
+    *_DECOMP_CORRIDORS,
+    (3, "NE", 11, "FC", 250.0),
+    (4, "N", 11, "FC", 350.0),
+)
+
+
+@pytest.fixture(scope="module")
+def decomp_asymmetric(tmp_path_factory: pytest.TempPathFactory) -> _Asymmetric:
+    root = tmp_path_factory.mktemp("decomp_asymmetric")
+    deck = finished_run_copy(_DECOMP_MINI_DECK, root / "deck", "decomp")
+    names = decomp_deck_names(DecompCase.from_directory(deck))
+    codes = {name: code for code, name in names.buses.items()}
+    scenario = asymmetric_scenario(names)
+    output = build_solved_case(
+        root / "case",
+        solved_case_spec(
+            scenario.compared,
+            tuple((name, codes[a], codes[b]) for name, a, b in _DECOMP_LINES),
+            stages=_DECOMP_STAGES,
+            scenarios=1,
+            start_month="2026-08",
+        ),
+    )
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _patch_decomp_readers(
+            monkeypatch,
+            _decomp_results(
+                _DECOMP_SKEWED_HYDROS,
+                _DECOMP_SKEWED_THERMALS,
+                _DECOMP_SKEWED_CORRIDORS,
+            ),
+        )
+        run = _compare("decomp", deck, output, "--format", "html,parquet")
+    return _Asymmetric(scenario, run)
+
+
+def _operated_hydro_total(scenario: AsymmetricScenario) -> float:
+    """The first-stage hydro sum of the case less ESTRELA (260), which the deck
+    marks ``NW``: DECOMP does not operate it, so neither side counts it."""
+    codes = sorted(scenario.compared.hydros)
+    return _solved_total(400.0, len(codes)) - 400.0 * (1 + codes.index(260))
+
+
+def test_compare_decomp_lists_the_entities_only_one_side_has(
+    decomp_asymmetric: _Asymmetric,
+) -> None:
+    scenario, run = decomp_asymmetric
+    assert run.code == 0
+
+    rows = _table_rows(run, "entity-one-sided")
+
+    assert {(row[0], row[2], row[3]) for row in rows if row[2] != "line"} == {
+        (code, kind, side)
+        for side, codes in (
+            ("DECOMP", scenario.only_in_reference),
+            ("Novomodelo", scenario.only_in_compared),
+        )
+        for family, kind in _KINDS.items()
+        for code in codes[family]
+    }
+    assert {(row[1], row[3]) for row in rows if row[2] == "line"} == {
+        (name, "DECOMP") for name in ("SE-NE", "SE-IV", "SE-FC", "N-SE", "IV-S")
+    }
+
+
+def test_compare_decomp_pairs_by_code_under_the_decks_names(
+    decomp_asymmetric: _Asymmetric,
+) -> None:
+    scenario, run = decomp_asymmetric
+
+    renamed = _table_rows(run, "entity-renamed")
+
+    assert {(row[0], row[2]) for row in renamed} == {
+        (code, kind)
+        for family, kind in _KINDS.items()
+        for code in scenario.renamed[family]
+    }
+    removed = scenario.reference.hydros[min(scenario.only_in_reference["hydros"])]
+    assert _sources(run.comparison, "hydro", removed) == ["newave"]
+    assert _sources(run.comparison, "bus", "NE") == ["newave", "novomodelo"]
+    assert _sources(run.comparison, "bus", "NE RENAMED") == []
+
+
+def test_compare_decomp_gives_no_panel_to_a_renumbered_bus(
+    decomp_asymmetric: _Asymmetric,
+) -> None:
+    run = decomp_asymmetric.run
+
+    def panels(tab: str, title: str) -> list[str]:
+        _, layout = _chart(_tab(run, tab), title)
+        return [
+            axis["title"]["text"]
+            for key, axis in layout.items()
+            if key.startswith("yaxis")
+        ]
+
+    # SE is out of the case, S has another code there, NE is only renamed.
+    assert panels("tab-balance", "Hydro Generation (MW)") == ["NE", "N"]
+    assert panels("tab-hydro", "Hydro Generation by Bus (MW)") == ["NE"]
+    assert panels("tab-system", "CMO by Bus") == ["SE (only in DECOMP)", "NE", "N"]
+
+
+def test_compare_decomp_sums_every_plant_of_each_side(
+    decomp_asymmetric: _Asymmetric,
+) -> None:
+    scenario, run = decomp_asymmetric
+
+    hydro = _first_stage(_tab(run, "tab-hydro"), "Hydro Generation (MW)")
+    thermal = _first_stage(_tab(run, "tab-thermal"), "Thermal Generation")
+
+    assert hydro["DECOMP"] == sum(mw for _, mw in _DECOMP_SKEWED_HYDROS)
+    assert thermal["DECOMP"] == sum(mw for _, mw in _DECOMP_SKEWED_THERMALS)
+    assert hydro["Novomodelo Mean"] == _operated_hydro_total(scenario)
+    assert thermal["Novomodelo Mean"] == _solved_total(
+        150.0, len(scenario.compared.thermals)
+    )
+
+
+@pytest.mark.parametrize(
+    ("family", "prefix"), [("hydros", "hydro"), ("thermals", "thermal")]
+)
+def test_compare_decomp_charts_the_lone_plants_of_each_side(
+    decomp_asymmetric: _Asymmetric, family: str, prefix: str
+) -> None:
+    scenario, run = decomp_asymmetric
+    tab = _tab(run, f"tab-{prefix}-detail")
+    data = _plant_data(tab, prefix)
+
+    for side, codes, names, series in (
+        ("reference", scenario.only_in_reference, scenario.reference, "nw"),
+        ("compared", scenario.only_in_compared, scenario.compared, "cb"),
+    ):
+        code = min(codes[family])
+        key = f"{code}_{getattr(names, family)[code]}"
+        assert f'data-plant="{key}"' in tab
+        assert data[key]["side"] == side
+        assert data[key][f"generation_mw_{series}"]
+
+
+def test_compare_decomp_exports_both_sources_of_a_pair_and_one_of_a_lone_plant(
+    decomp_asymmetric: _Asymmetric,
+) -> None:
+    scenario, run = decomp_asymmetric
+    for family, kind in (("hydros", "hydro"), ("thermals", "thermal")):
+        added = min(scenario.only_in_compared[family])
+        name = getattr(scenario.compared, family)[added]
+        assert _sources(run.comparison, kind, name) == ["novomodelo"]
+
+        renamed = min(scenario.renamed[family])
+        deck_name = getattr(scenario.reference, family)[renamed]
+        case_name = getattr(scenario.compared, family)[renamed]
+        assert _sources(run.comparison, kind, deck_name) == ["newave", "novomodelo"]
+        assert _sources(run.comparison, kind, case_name) == []
+
+
+def test_compare_decomp_draws_a_renamed_bus_from_both_sides(
+    decomp_asymmetric: _Asymmetric,
+) -> None:
+    scenario, run = decomp_asymmetric
+
+    by_bus = _panel(_tab(run, "tab-hydro"), "Hydro Generation by Bus (MW)", "NE")
+
+    # The case's bus 3 holds every hydro; CAMARGOS stays on SE, out of the case.
+    lone = min(scenario.only_in_reference["hydros"])
+    assert by_bus["DECOMP"][0] == sum(
+        mw for code, mw in _DECOMP_SKEWED_HYDROS if code != lone
+    )
+    assert by_bus["Novomodelo Mean"][0] == _operated_hydro_total(scenario)

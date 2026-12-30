@@ -9,7 +9,6 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from novomodelo_bridge.core.case_identity import EntityNames, pair_by_name
 from novomodelo_bridge.core.errors import (
     FieldParseError,
     UnsupportedSourceError,
@@ -245,47 +244,3 @@ class TestIdsOutsideTheCase:
         assert self._ID_MAP.bus_name(2) == "S"
         with pytest.raises(KeyError, match="unknown bus id 3"):
             self._ID_MAP.bus_name(3)
-
-
-class TestCaseNumberedByPosition:
-    """Paired with a case numbered by position, the map answers that case's ids."""
-
-    _ID_MAP = DecompIdMap(
-        bus_codes=(1, 2, 11),
-        bus_names=("SE", "S", "FC"),
-        hydro_codes=(6, 275),
-        thermal_codes=(1, 13),
-    ).with_case_ids(
-        pair_by_name(
-            EntityNames(
-                hydros={6: "FURNAS", 275: "TUCURUI"},
-                thermals={1: "ANGRA 1", 13: "ANGRA 2"},
-                buses={1: "SE", 2: "S", 11: "FC", 6: "IV"},
-            ),
-            EntityNames(
-                hydros={0: "FURNAS", 1: "TUCURUI"},
-                thermals={0: "ANGRA 1", 1: "ANGRA 2"},
-                buses={0: "SE", 1: "S", 2: "FC", 3: "IV"},
-            ),
-        )
-    )
-
-    def test_codes_turn_into_the_case_ids(self) -> None:
-        assert self._ID_MAP.hydro_ids == (0, 1)
-        assert self._ID_MAP.thermal_id(13) == 1
-        assert self._ID_MAP.declared_bus_ids == (0, 1, 2)
-        assert self._ID_MAP.transhipment_bus_id == 3
-        assert self._ID_MAP.bus_ids == (0, 1, 2, 3)
-
-    def test_case_ids_turn_back_into_the_codes(self) -> None:
-        assert self._ID_MAP.hydro_code(1) == 275
-        assert self._ID_MAP.thermal_code(0) == 1
-        assert self._ID_MAP.bus_name(2) == "FC"
-        assert self._ID_MAP.bus_name(3) == "IV"
-        assert self._ID_MAP.bus_id_by_name("IV") == 3
-
-    def test_a_deck_code_the_case_moved_is_no_case_id(self) -> None:
-        with pytest.raises(KeyError, match="unknown hydro id 6"):
-            self._ID_MAP.hydro_code(6)
-        with pytest.raises(KeyError, match="unknown thermal id 13"):
-            self._ID_MAP.thermal_code(13)

@@ -8,6 +8,8 @@ single-parse tests.
 
 from __future__ import annotations
 
+import dataclasses
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,11 +19,21 @@ import pandas as pd
 import polars as pl
 import pytest
 
+from novomodelo_bridge.comparators.code_alignment import (
+    COMPARED,
+    REFERENCE,
+    Alignment,
+    CodedEntity,
+    SystemAlignment,
+    SystemEntities,
+    align_systems,
+)
 from novomodelo_bridge.comparators.decomp.results import (
     _BUS_VARIABLES,
     _CANONICAL_VARIABLE,
     _HYDRO_VARIABLES,
     _THERMAL_VARIABLES,
+    _aligned_result_comparisons,
     _AlignedDecompFrames,
     _bus_side,
     _dec_oper_hydro_stage_frame,
@@ -35,14 +47,25 @@ from novomodelo_bridge.comparators.decomp.results import (
     _stage_rows,
     _storage_floors,
     _thermal_side,
+    _verbatim_read_fields,
     _weighted_group_mean,
+    align_case_entities,
     build_decomp_dataset,
+    plants_left_out,
 )
 from novomodelo_bridge.core import diagnostics as dx
+from novomodelo_bridge.core.case_identity import EntityNames
 from novomodelo_bridge.core.errors import FieldParseError, SourceFileError
 from novomodelo_bridge.core.units import MEAN_MONTH_HOURS
+from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.files import DecompFiles
 from novomodelo_bridge.decomp.id_map import DecompIdMap
+from tests._asymmetric_case import (
+    FAMILIES,
+    AsymmetricScenario,
+    asymmetric_scenario,
+    solved_case_spec,
+)
 from tests.comparators.conftest import (
     _aligned_fixture,
     _no_dec_oper,
@@ -55,6 +78,8 @@ from tests.comparators.conftest import (
     _write_generic_constraints_case,
 )
 from tests.conftest import _FakeDadger as _ConstraintFakeDadger
+from tests.conftest import make_decomp_case
+from tests.novomodelo_output_builders import build_solved_case
 
 
 def _source_frame() -> pl.DataFrame:
@@ -477,26 +502,37 @@ class TestBuildDecompDataset:
         )
         assert novomodelo_storage == [480.0, 300.0]
 
-    def test_unmapped_codes_surface_in_metadata_and_are_excluded_from_tidy(
+    def test_result_codes_the_deck_does_not_declare_are_reported_and_left_out(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        _patch_aligned_frames(monkeypatch, _aligned_fixture())
+        aligned = dataclasses.replace(
+            _aligned_fixture(),
+            unmapped={"hydro": [70, 99], "thermal": [86, 224], "bus": []},
+        )
+        _patch_aligned_frames(monkeypatch, aligned)
+        _patch_empty_registry(monkeypatch)
+        _patch_shared_case(
+            monkeypatch,
+            id_map=DecompIdMap(
+                bus_codes=(), bus_names=(), coupling_only_codes=(70, 90)
+            ),
+        )
 
-        dataset = build_decomp_dataset(tmp_path, tmp_path)
+        with dx.collect() as collected:
+            dataset = build_decomp_dataset(tmp_path, tmp_path)
 
-        assert dataset.metadata["unmapped"] == {
-            "hydro": [],
-            "thermal": [86, 224],
-            "bus": [],
-            "line": [],
-            "ree": [],
-            "evaporation": [],
-        }
+        # An idle plant (70) is the deck's: it is left out, not unresolved.
+        [finding] = [
+            d for d in collected if d.code == "decomp-result-entity-unresolved"
+        ]
+        assert finding.severity is dx.Severity.WARNING
+        assert finding.table is not None
+        assert finding.table.rows == [["hydro", 99], ["thermal", 86], ["thermal", 224]]
         thermal_codes = {
             r.newave_code for r in dataset.render.results if r.entity_type == "thermal"
         }
-        assert 86 not in thermal_codes
-        assert 224 not in thermal_codes
+        assert not thermal_codes & {86, 224}
+        assert dataset.metadata["unmapped"] == [70, 90]
 
     def test_calls_the_shared_stat_kernel_not_a_local_reimplementation(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -515,7 +551,9 @@ class TestBuildDecompDataset:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         fixture = _aligned_fixture()
+        nothing = SystemEntities((), (), (), ())
         empty = _AlignedDecompFrames(
+            alignment=align_systems(nothing, nothing),
             source_hydro=fixture.source_hydro.clear(),
             source_thermal=fixture.source_thermal.clear(),
             source_bus=fixture.source_bus.clear(),
@@ -534,14 +572,7 @@ class TestBuildDecompDataset:
         dataset.validate()
         assert dataset.tidy.is_empty()
         assert dataset.summary.is_empty()
-        assert dataset.metadata["unmapped"] == {
-            "hydro": [],
-            "thermal": [],
-            "bus": [],
-            "line": [],
-            "ree": [],
-            "evaporation": [],
-        }
+        assert dataset.metadata["unmapped"] == []
 
 
 class TestBusSideExcludesTranshipment:
@@ -579,6 +610,14 @@ class TestBusSideExcludesTranshipment:
 
         assert unmapped == []
         assert id_map.transhipment_bus_id not in mapped["entity_id"].to_list()
+
+
+def _patch_empty_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``hidr.dat`` registry with no plant, for a deck without ``UH``."""
+    monkeypatch.setattr(
+        "novomodelo_bridge.decomp.case.DecompCase.hidr",
+        property(lambda _self: pd.DataFrame(columns=["nome_usina", "submercado"])),
+    )
 
 
 def _decomp_files_stub(tmp_path: Path) -> DecompFiles:
@@ -705,6 +744,7 @@ class TestBuildDecompDatasetSingleParse:
         spy = MagicMock(return_value=dadger)
         monkeypatch.setattr("idecomp.decomp.Dadger.read", spy)
         _patch_deficit_readers(monkeypatch)
+        _patch_empty_registry(monkeypatch)
         monkeypatch.setattr(
             "novomodelo_bridge.decomp.case.discover_decomp_files",
             lambda _src: _decomp_files_stub(decomp_dir),
@@ -819,15 +859,8 @@ class TestBuildDecompDatasetSingleParse:
             "spot_price",
             "productivity_mw_per_m3s",
         }
-        # metadata["unmapped"] per level (TestBuildDecompDataset).
-        assert dataset.metadata["unmapped"] == {
-            "hydro": [],
-            "thermal": [86, 224],
-            "bus": [],
-            "line": [],
-            "ree": [],
-            "evaporation": [],
-        }
+        # No coupling-only UH row, so no deck plant is left out.
+        assert dataset.metadata["unmapped"] == []
 
         # REE rollup (TestBuildDecompDatasetRee).
         ree_rows = dataset.tidy.filter(pl.col("entity_type") == "ree")
@@ -1148,6 +1181,7 @@ class TestBuildDecompDatasetWithoutSourceOutput:
         setattr(dadger, "dt", SimpleNamespace(ano=2026, mes=1, dia=3))
         monkeypatch.setattr("idecomp.decomp.Dadger.read", lambda *_a, **_k: dadger)
         _patch_deficit_readers(monkeypatch)
+        _patch_empty_registry(monkeypatch)
         monkeypatch.setattr(
             "novomodelo_bridge.decomp.case.discover_decomp_files",
             lambda _src: _decomp_files_stub(decomp_dir),
@@ -1220,3 +1254,259 @@ class TestBuildDecompDatasetWithoutSourceOutput:
         assert [
             d.title for d in dx.finalize_diagnostics(collected) if d.title in core_notes
         ] == [note(missing)]
+
+
+# Hydros 1-3 are operated, 50 is a NW plant and 60/61 are coupling-only rows.
+_DECK_HYDRO_NAMES = {1: "H A", 2: "H B", 3: "H C", 50: "H NW", 60: "H X", 61: "H Y"}
+_DECK_THERMAL_NAMES = {10: "T A", 11: "T B", 12: "T C"}
+_DECK_BUS_NAMES = {1: "SE", 2: "S", 3: "NE", 6: "IV"}
+
+
+def _alignment_deck(tmp_path: Path) -> DecompCase:
+    dadger = _ConstraintFakeDadger(
+        sb=pd.DataFrame(
+            {"codigo_submercado": [1, 2, 3], "nome_submercado": ["SE", "S", "NE"]}
+        ),
+        uh=pd.DataFrame(
+            {
+                "codigo_usina": [1, 2, 3, 50, 60, 61],
+                "volume_inicial": [50.0, 60.0, 70.0, None, None, None],
+                "configuracao_newave": [None, None, None, "NW", None, None],
+            }
+        ),
+        ct=pd.DataFrame(
+            {
+                "codigo_usina": [10, 11, 12],
+                "codigo_submercado": [1, 2, 3],
+                "estagio": [1, 1, 1],
+                "nome_usina": list(_DECK_THERMAL_NAMES.values()),
+            }
+        ),
+    )
+    hidr = pd.DataFrame(
+        {
+            "nome_usina": [f"{name} " for name in _DECK_HYDRO_NAMES.values()],
+            "submercado": [1, 2, 3, 1, 1, 2],
+        },
+        index=list(_DECK_HYDRO_NAMES),
+    )
+    return make_decomp_case(tmp_path / "deck", dadger=dadger, hidr=hidr, calendar=[])
+
+
+def _converted(
+    case_dir: Path,
+) -> tuple[AsymmetricScenario, Path]:
+    """A solved case that skews the operated side of :func:`_alignment_deck` and
+    also carries its NW plant."""
+    scenario = asymmetric_scenario(
+        EntityNames(
+            hydros={code: _DECK_HYDRO_NAMES[code] for code in (1, 2, 3)},
+            thermals=_DECK_THERMAL_NAMES,
+            buses=_DECK_BUS_NAMES,
+        )
+    )
+    compared = EntityNames(
+        hydros={**scenario.compared.hydros, 50: "H NW"},
+        thermals=scenario.compared.thermals,
+        buses=scenario.compared.buses,
+    )
+    return scenario, build_solved_case(case_dir, solved_case_spec(compared, ()))
+
+
+def _families(aligned: SystemAlignment) -> dict[str, Alignment]:
+    return dict(
+        zip(FAMILIES, (aligned.hydros, aligned.thermals, aligned.buses), strict=True)
+    )
+
+
+class TestAlignCaseEntities:
+    def test_each_family_pairs_by_code_without_the_plants_decomp_does_not_operate(
+        self, tmp_path: Path
+    ) -> None:
+        scenario, output = _converted(tmp_path / "case")
+
+        aligned = align_case_entities(_alignment_deck(tmp_path), output)
+
+        for family, alignment in _families(aligned).items():
+            assert {e.code for e in alignment.only_in_reference} == (
+                scenario.only_in_reference[family]
+            ), family
+            assert {e.code for e in alignment.only_in_compared} == (
+                scenario.only_in_compared[family]
+            ), family
+            assert {r.code for r in alignment.renamed} == scenario.renamed[family]
+
+    def test_each_side_gives_a_pair_its_own_bus(self, tmp_path: Path) -> None:
+        scenario, output = _converted(tmp_path / "case")
+
+        aligned = align_case_entities(_alignment_deck(tmp_path), output)
+
+        first_bus, last_bus = (f(scenario.compared.buses) for f in (min, max))
+        hydro = next(p for p in aligned.hydros.pairs if p.code == 3)
+        thermal = next(p for p in aligned.thermals.pairs if p.code == 12)
+        assert (hydro.reference.bus, hydro.compared.bus) == (3, first_bus)
+        assert (thermal.reference.bus, thermal.compared.bus) == (3, last_bus)
+
+    def test_gnl_plants_are_thermals_of_the_deck(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _, output = _converted(tmp_path / "case")
+        case = _alignment_deck(tmp_path)
+        case.__dict__["dadgnl"] = object()
+        monkeypatch.setattr(
+            "novomodelo_bridge.comparators.decomp.results.read_gnl_model",
+            lambda _dadgnl: SimpleNamespace(
+                thermals=(SimpleNamespace(code=15, name="GNL", submarket_code=2),)
+            ),
+        )
+
+        aligned = align_case_entities(case, output)
+
+        assert {
+            (e.code, e.name, e.bus) for e in aligned.thermals.only_in_reference
+        } >= {(15, "GNL", 2)}
+
+    def test_output_without_system_keeps_the_nw_plant_out(self, tmp_path: Path) -> None:
+        scenario, output = _converted(tmp_path / "case")
+        shutil.rmtree(tmp_path / "case" / "system")
+
+        aligned = align_case_entities(_alignment_deck(tmp_path), output)
+
+        compared = {p.code for p in aligned.hydros.pairs}
+        compared |= {e.code for e in aligned.hydros.only_in_compared}
+        assert compared == set(scenario.compared.hydros)
+
+
+class TestPlantsLeftOut:
+    def test_lists_the_coupling_only_rows_and_not_the_nw_plant(
+        self, tmp_path: Path
+    ) -> None:
+        plants = plants_left_out(_alignment_deck(tmp_path))
+
+        assert [(p.entity_type, p.code, p.name) for p in plants] == [
+            ("hydro", 60, "H X"),
+            ("hydro", 61, "H Y"),
+        ]
+
+
+class TestSideOnlyValues:
+    """Plants only one side has, and values only one side gives a pair, are
+    kept apart from the comparison."""
+
+    @staticmethod
+    def _aligned() -> _AlignedDecompFrames:
+        fixture = _aligned_fixture()
+        both = [CodedEntity(10, "A", 1)]
+        alignment = align_systems(
+            SystemEntities([*both, CodedEntity(20, "B", 1)], [], [], []),
+            SystemEntities([*both, CodedEntity(30, "C", 2)], [], [], []),
+        )
+        source = fixture.source_hydro
+        novomodelo = fixture.novomodelo_hydro.with_columns(
+            pl.col("entity_id").replace(20, 30),
+            pl.when(pl.col("entity_id") == 10)
+            .then(None)
+            .otherwise(pl.col("spillage_m3s"))
+            .alias("spillage_m3s"),
+        )
+        return dataclasses.replace(
+            fixture,
+            alignment=alignment,
+            source_hydro=source,
+            novomodelo_hydro=novomodelo,
+            source_thermal=pl.DataFrame(),
+            source_bus=pl.DataFrame(),
+        )
+
+    def test_a_lone_plant_keeps_its_own_values_and_productivity(self) -> None:
+        results, one_sided, _ = _aligned_result_comparisons(self._aligned())
+
+        assert {r.newave_code for r in results} == {10}
+        values = {(v.entity_id, v.side, v.variable): v.value for v in one_sided}
+        assert values[(20, REFERENCE, "generation_mw")] == 60.0
+        assert values[(20, REFERENCE, "storage_final_hm3")] == 300.0
+        assert values[(20, REFERENCE, "productivity_mw_per_m3s")] == 1.5
+        assert values[(30, COMPARED, "generation_mw")] == 60.0
+        assert {(v.entity_id, v.side, v.bus) for v in one_sided} == {
+            (20, REFERENCE, 1),
+            (30, COMPARED, 2),
+        }
+
+    def test_a_value_one_side_lacks_for_a_pair_is_unmatched(self) -> None:
+        results, _, unmatched = _aligned_result_comparisons(self._aligned())
+
+        assert "spillage_m3s" not in {r.variable for r in results}
+        assert [(v.entity_id, v.side, v.variable, v.value) for v in unmatched] == [
+            (10, REFERENCE, "spillage_m3s", 0.0)
+        ]
+
+
+class TestGnlThermalGeneration:
+    def test_plants_the_thermal_table_lacks_come_from_the_gnl_table(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        def table(codes: list[int], values: list[float]) -> pl.DataFrame:
+            return pl.DataFrame(
+                {
+                    "estagio": [1] * len(codes),
+                    "cenario": [1] * len(codes),
+                    "codigo_usina": codes,
+                    "geracao_MW": values,
+                }
+            )
+
+        results = "novomodelo_bridge.comparators.decomp.results"
+        monkeypatch.setattr(
+            f"{results}.read_dec_oper_usit", lambda *_: table([10], [5.0])
+        )
+        # Plant 10 is also in the GNL table: its dec_oper_usit row is the one kept.
+        monkeypatch.setattr(
+            f"{results}.read_dec_oper_gnl",
+            lambda *_: table([10, 86], [999.0, 7.0]),
+        )
+
+        frame, unmapped = _thermal_side(tmp_path, {10: 10, 86: 86}, gnl_codes=[10, 86])
+
+        assert unmapped == []
+        assert dict(zip(frame["entity_id"], frame["geracao_MW"], strict=True)) == {
+            10: 5.0,
+            86: 7.0,
+        }
+
+
+class TestIdleHydrosLeaveTheHydroFrames:
+    def test_bands_means_and_bounds_hold_the_compared_plants_only(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        readers = "novomodelo_bridge.comparators.decomp.results.novomodelo_readers"
+        frame = pl.DataFrame({"entity_id": [10, 50], "stage_id": [0, 0]})
+        for name in (
+            "read_novomodelo_bus_percentiles",
+            "read_novomodelo_convergence",
+            "read_novomodelo_bus_aggregates",
+            "read_novomodelo_thermal_means",
+            "read_novomodelo_line_percentiles",
+            "read_novomodelo_thermal_percentiles",
+        ):
+            monkeypatch.setattr(f"{readers}.{name}", lambda *_: pl.DataFrame())
+        monkeypatch.setattr(f"{readers}.read_novomodelo_hydro_means", lambda *_: frame)
+        monkeypatch.setattr(
+            f"{readers}.read_novomodelo_bus_metadata",
+            lambda *_: {1: {"name": "CASE NAME"}},
+        )
+        results = "novomodelo_bridge.comparators.decomp.results"
+        monkeypatch.setattr(
+            f"{results}._novomodelo_hydro_percentiles", lambda *_: frame
+        )
+        monkeypatch.setattr(
+            f"{results}.read_novomodelo_plant_bounds",
+            lambda *_: SimpleNamespace(hydro=frame, thermal=pl.DataFrame()),
+        )
+
+        fields = _verbatim_read_fields(
+            tmp_path, tmp_path, idle_hydros=(50,), bus_labels={1: "SE"}
+        )
+
+        for key in ("novomodelo_hydro_means", "hydro", "novomodelo_hydro_bounds"):
+            assert fields[key]["entity_id"].to_list() == [10], key
+        assert fields["novomodelo_bus_meta"] == {1: {"name": "SE"}}

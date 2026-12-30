@@ -19,7 +19,7 @@ from novomodelo_bridge.newave.case import NewaveCase
 from tests._asymmetric_case import solved_case_spec
 from tests.conftest import (
     NEWAVE_MINI_DECK,
-    empty_newave_alignment,
+    empty_alignment,
     finished_run,
     finished_run_copy,
 )
@@ -101,7 +101,7 @@ class TestCompareDatasetWiring:
         )
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
-            lambda *_a: empty_newave_alignment(),
+            lambda *_a: empty_alignment(),
         )
         # ``compare_results`` now returns the canonical ``ComparisonDataset``;
         # build it from the same fixture rows so the CLI path is exercised.
@@ -447,7 +447,7 @@ class TestCompareJson:
         )
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
-            lambda *_a: empty_newave_alignment(),
+            lambda *_a: empty_alignment(),
         )
 
     def _patch_results(
@@ -680,7 +680,7 @@ class TestCompareConfigEnvPrecedence:
         )
         monkeypatch.setattr(
             "novomodelo_bridge.comparators.newave.alignment.align_case_entities",
-            lambda *_a: empty_newave_alignment(),
+            lambda *_a: empty_alignment(),
         )
 
     def _capture_results_tolerance(

@@ -39,7 +39,6 @@ from tests.comparators.conftest import (
     _ree_id_map,
     _ree_membership_fixture,
     _ree_rule_fixture,
-    _unmapped_codes,
 )
 from tests.conftest import make_decomp_case
 from tests.novomodelo_output_builders import (
@@ -200,18 +199,17 @@ class TestDecompReeFrame:
 class TestReeResultComparisons:
     """``_ree_result_comparisons``: the full REE rollup -- the scenario-averaged
     DECOMP side, Novomodelo's energies under DECOMP's definition, and the
-    never-silently-dropped unmapped-plant diagnostic."""
+    diagnostic of a plant the membership lacks."""
 
     def test_without_stage_hours_ena_spans_one_month(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         _patch_ree_sources(monkeypatch)
 
-        results, unmapped = _ree_result_comparisons(
+        results = _ree_result_comparisons(
             (case := _ree_case(tmp_path)), case.id_map, tmp_path, tmp_path
         )
 
-        assert unmapped == []
         by_variable = {r.variable: r for r in results}
         assert set(by_variable) == {"ena_mwmes", "earm_final_mwmes"}
 
@@ -234,7 +232,7 @@ class TestReeResultComparisons:
     ) -> None:
         _patch_ree_sources(monkeypatch)
 
-        results, _ = _ree_result_comparisons(
+        results = _ree_result_comparisons(
             (case := _ree_case(tmp_path)),
             case.id_map,
             tmp_path,
@@ -258,11 +256,10 @@ class TestReeResultComparisons:
         _patch_ree_sources(monkeypatch)
 
         with dx.collect() as collected:
-            results, unmapped = _ree_result_comparisons(
+            results = _ree_result_comparisons(
                 (case := _ree_case(tmp_path, id_map)), case.id_map, tmp_path, tmp_path
             )
 
-        assert unmapped == [30]
         assert len(collected) == 1
         assert collected[0].code == "ree-membership-plant-unmapped"
         assert collected[0].table is not None
@@ -282,11 +279,10 @@ class TestReeResultComparisons:
         _patch_ree_sources(monkeypatch)
 
         with dx.collect() as collected:
-            results, unmapped = _ree_result_comparisons(
+            results = _ree_result_comparisons(
                 (case := _ree_case(tmp_path, id_map)), case.id_map, tmp_path, tmp_path
             )
 
-        assert unmapped == []
         assert collected == []
         by_variable = {r.variable: r for r in results}
         assert by_variable["ena_mwmes"].novomodelo_value == pytest.approx(150.0)
@@ -298,12 +294,11 @@ class TestReeResultComparisons:
         bare ``tmp_path``) is an unavailable REE section, not a per-plant
         gap: one missing-file note and an empty result."""
         with dx.collect() as collected:
-            results, unmapped = _ree_result_comparisons(
+            results = _ree_result_comparisons(
                 (case := _ree_case(tmp_path)), case.id_map, tmp_path, tmp_path
             )
 
         assert results == []
-        assert unmapped == []
         assert [(d.code, d.title) for d in collected] == [
             ("report-file-missing", "relato.rvN not found")
         ]
@@ -317,12 +312,11 @@ class TestReeResultComparisons:
         monkeypatch.setattr(f"{_RESULTS}.read_relato_membership", _boom)
 
         with dx.collect() as collected:
-            results, unmapped = _ree_result_comparisons(
+            results = _ree_result_comparisons(
                 (case := _ree_case(tmp_path)), case.id_map, tmp_path, tmp_path
             )
 
         assert results == []
-        assert unmapped == []
         assert [(d.code, d.title) for d in collected] == [
             ("report-file-unreadable", "relato.rvN could not be read")
         ]
@@ -337,12 +331,11 @@ class TestReeResultComparisons:
         # ``read_dec_oper_ree`` left unmocked -> raises FileNotFoundError.
 
         with dx.collect() as collected:
-            results, unmapped = _ree_result_comparisons(
+            results = _ree_result_comparisons(
                 (case := _ree_case(tmp_path)), case.id_map, tmp_path, tmp_path
             )
 
         assert results == []
-        assert unmapped == []
         assert [(d.code, d.title) for d in collected] == [
             ("report-file-missing", "dec_oper_ree.csv not found")
         ]
@@ -360,12 +353,11 @@ class TestReeResultComparisons:
         monkeypatch.setattr(f"{_RESULTS}.read_dec_oper_ree", _boom)
 
         with dx.collect() as collected:
-            results, unmapped = _ree_result_comparisons(
+            results = _ree_result_comparisons(
                 (case := _ree_case(tmp_path)), case.id_map, tmp_path, tmp_path
             )
 
         assert results == []
-        assert unmapped == []
         assert [(d.code, d.title) for d in collected] == [
             ("report-file-unreadable", "dec_oper_ree.csv could not be read")
         ]
@@ -383,35 +375,32 @@ class TestReeResultComparisons:
         monkeypatch.setattr(f"{_RESULTS}._ree_energy_rule", _boom)
 
         with dx.collect() as collected:
-            results, unmapped = _ree_result_comparisons(
+            results = _ree_result_comparisons(
                 (case := _ree_case(tmp_path)), case.id_map, tmp_path, tmp_path
             )
 
         assert results == []
-        assert unmapped == []
         assert [(d.code, d.title) for d in collected] == [
             ("report-file-unreadable", "dadger.rvN could not be read")
         ]
 
 
 class TestBuildDecompDatasetRee:
-    """Fills ``results`` with ``entity_type="ree"`` rows and
-    ``dataset.metadata["unmapped"]["ree"]``."""
+    """Fills ``results`` with ``entity_type="ree"`` rows."""
 
-    def test_no_deck_no_ree_rows_and_empty_unmapped(
+    def test_no_deck_no_ree_rows(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """The shared case's ``id_map`` is a degenerate, empty (but valid)
         ``DecompIdMap`` against a bare ``tmp_path`` (via
-        ``_patch_aligned_frames``'s default) -> no REE rollup, empty
-        ``unmapped["ree"]``, no exception, and no REE section in the report."""
+        ``_patch_aligned_frames``'s default) -> no REE rollup, no exception, and
+        no REE section in the report."""
         _patch_aligned_frames(monkeypatch, _aligned_fixture())
 
         dataset = build_decomp_dataset(tmp_path, tmp_path)
 
         ree_rows = dataset.tidy.filter(pl.col("entity_type") == "ree")
         assert ree_rows.is_empty()
-        assert _unmapped_codes(dataset, "ree") == []
         html = build_comparison_report(dataset)  # must not raise
         assert "REE Energy" not in html
 
@@ -432,7 +421,6 @@ class TestBuildDecompDatasetRee:
             "earm_final_mwmes",
         }
         assert set(ree_rows["source"].unique().to_list()) == {"newave", "novomodelo"}
-        assert _unmapped_codes(dataset, "ree") == []
 
     def test_report_ree_section_present_for_decomp_dataset(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

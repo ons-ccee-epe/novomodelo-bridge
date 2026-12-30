@@ -549,22 +549,28 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
     code (0) -- the command describes them rather than judging them. These
     failures stop it: a source deck that is missing, refused, or left no
     results by its run (exit 1), and a case converted before ids took the
-    deck's codes, one converted from another deck or whose entities cannot be
-    paired with the deck's by name, a run output written from an earlier
-    conversion of the case or an unreadable *existing* output file (exit 2) --
-    reporting a match on data we could not read, or on a different deck's
-    plants, would be worse than stopping. The deck and the case pair by name,
-    as in ``compare newave``.
+    deck's codes, a run output written from an earlier conversion of the case or
+    an unreadable *existing* output file (exit 2) -- reporting a match on data
+    we could not read would be worse than stopping. The deck and the case pair
+    by code, as in ``compare newave``.
     """
+    from novomodelo_bridge.comparators.alignment_findings import (
+        one_sided_entities,
+        plants_not_converted,
+        renamed_entities,
+    )
     from novomodelo_bridge.comparators.decomp.readers import require_run_results
-    from novomodelo_bridge.comparators.decomp.results import build_decomp_dataset
+    from novomodelo_bridge.comparators.decomp.results import (
+        align_case_entities,
+        build_decomp_dataset,
+        plants_left_out,
+    )
     from novomodelo_bridge.comparators.export import MANIFEST_FILE
     from novomodelo_bridge.comparators.verdict import (
         build_compare_verdict,
         compare_status,
     )
     from novomodelo_bridge.core import diagnostics as dx
-    from novomodelo_bridge.core.case_identity import pair_with_case
     from novomodelo_bridge.core.errors import (
         BridgeError,
         CaseIdentityError,
@@ -573,10 +579,8 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
         SourceRunIncompleteError,
     )
     from novomodelo_bridge.decomp.case import DecompCase
-    from novomodelo_bridge.decomp.case_identity import deck_entity_names
     from novomodelo_bridge.novomodelo.readers import (
         NovomodeloReadError,
-        read_novomodelo_case_names,
         refuse_case_numbered_by_position,
         refuse_stale_run_output,
     )
@@ -595,18 +599,22 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
 
     with dx.collect() as compare_diagnostics:
         try:
+            left_out = plants_not_converted(plants_left_out(decomp_case), "DECOMP")
+            if left_out is not None:
+                dx.emit(left_out, logger=_LOG)
             refuse_case_numbered_by_position(
                 args.novomodelo_output_dir, output="the novomodelo run output"
             )
-            case_ids, case_hydro_ids = pair_with_case(
-                read_novomodelo_case_names(args.novomodelo_output_dir),
-                lambda: deck_entity_names(decomp_case),
-            )
-            refuse_stale_run_output(
-                args.novomodelo_output_dir,
-                case_hydro_ids,
-                deck_hydro_ids=lambda: decomp_case.id_map.hydro_ids,
-            )
+            refuse_stale_run_output(args.novomodelo_output_dir)
+            aligned = align_case_entities(decomp_case, args.novomodelo_output_dir)
+            entities = [aligned.hydros, aligned.thermals, aligned.buses]
+            sides = ("DECOMP", "Novomodelo")
+            for finding in (
+                one_sided_entities(entities, sides, aligned.lines),
+                renamed_entities(entities, sides),
+            ):
+                if finding is not None:
+                    dx.emit(finding, logger=_LOG)
             with spinner(
                 "Comparing results…",
                 verbose=args.verbose > 0,
@@ -617,7 +625,7 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
                     args.source_dir,
                     args.novomodelo_output_dir,
                     tolerance=args.tolerance,
-                    id_map=decomp_case.id_map.with_case_ids(case_ids),
+                    alignment=aligned,
                 )
         except (
             CaseIdentityError,

@@ -42,13 +42,16 @@ import pyarrow.parquet as pq
 import pytest
 from idecomp.decomp import Vazoes
 
-from novomodelo_bridge.comparators.code_alignment import align_by_code, align_lines
+from novomodelo_bridge.comparators.code_alignment import (
+    SystemAlignment,
+    align_by_code,
+    align_lines,
+)
 from novomodelo_bridge.comparators.dataset import (
     SUMMARY_SCHEMA,
     TIDY_SCHEMA,
     ComparisonDataset,
 )
-from novomodelo_bridge.comparators.newave.alignment import NewaveAlignment
 from novomodelo_bridge.core.hydro_units import build_mirror_unit_group
 from novomodelo_bridge.core.tolerances import relative_tolerance
 from novomodelo_bridge.decomp.case import DecompCase
@@ -352,10 +355,10 @@ def finished_run(directory: Path, track: str) -> Path:
     return directory
 
 
-def empty_newave_alignment() -> NewaveAlignment:
+def empty_alignment() -> SystemAlignment:
     """An alignment with no entity on either side."""
     nothing = align_by_code("none", [], [])
-    return NewaveAlignment(
+    return SystemAlignment(
         hydros=nothing,
         thermals=nothing,
         buses=nothing,
@@ -1252,7 +1255,7 @@ def _fake_dataset(*, all_close: bool = False) -> ComparisonDataset:
         summary=summary,
         metadata={
             "tolerance": 0.05,
-            "unmapped": {"hydro": [], "thermal": [86, 224], "bus": []},
+            "unmapped": [86, 224],
         },
     )
 
@@ -1263,7 +1266,7 @@ def _empty_fake_dataset() -> ComparisonDataset:
         summary=pl.DataFrame(schema=SUMMARY_SCHEMA),
         metadata={
             "tolerance": 0.05,
-            "unmapped": {"hydro": [], "thermal": [], "bus": []},
+            "unmapped": [],
         },
     )
 

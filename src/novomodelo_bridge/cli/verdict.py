@@ -40,7 +40,7 @@ the returned dict to stdout.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, SupportsInt
+from typing import TYPE_CHECKING
 
 from novomodelo_bridge.core.diagnostics import Severity
 
@@ -52,9 +52,7 @@ if TYPE_CHECKING:
     from novomodelo_bridge.core.conversion import ConversionReport
     from novomodelo_bridge.core.diagnostics import Diagnostic
 
-SCHEMA_VERSION: int = 2
-
-_Code = SupportsInt | str
+SCHEMA_VERSION: int = 3
 
 
 def build_verdict(
@@ -179,21 +177,6 @@ def newave_dataset_summary(dataset: ComparisonDataset) -> dict[str, object]:
     return summary
 
 
-def _coerce_unmapped_code(
-    code: _Code | list[_Code] | tuple[_Code, ...],
-) -> int | list[int]:
-    """JSON-friendly coercion for one ``unmapped`` entry.
-
-    Most levels list scalar entity codes (coerced to ``int``); the network
-    (``line``) level lists ``[submarket_de, submarket_para]`` corridor **pairs**
-    — lists, not scalar codes — so those are coerced element-wise and kept as
-    lists of ``int`` rather than forced through ``int(...)``.
-    """
-    if isinstance(code, list | tuple):
-        return [int(c) for c in code]
-    return int(code)
-
-
 def decomp_dataset_summary(dataset: ComparisonDataset) -> dict[str, object]:
     """The ``compare decomp`` command's dataset-sourced ``summary`` block.
 
@@ -205,8 +188,8 @@ def decomp_dataset_summary(dataset: ComparisonDataset) -> dict[str, object]:
     from *dataset*, in this fixed order: ``stages`` (the count of distinct
     ``dataset.tidy["stage"]`` values), ``variables``
     (``dataset.summary.to_dicts()`` verbatim), and ``unmapped``
-    (``dataset.metadata["unmapped"]``, with every entity id coerced to
-    ``int``) -- then ``study_horizon`` as in :func:`newave_dataset_summary`,
+    (``dataset.metadata["unmapped"]``, the codes of the deck plants the case
+    leaves out) -- then ``study_horizon`` as in :func:`newave_dataset_summary`,
     null since a DECOMP dataset holds no record.
     """
     from novomodelo_bridge.comparators.verdict import build_compare_verdict
@@ -215,14 +198,11 @@ def decomp_dataset_summary(dataset: ComparisonDataset) -> dict[str, object]:
     summary["stages"] = int(dataset.tidy["stage"].n_unique())
     summary["variables"] = dataset.summary.to_dicts()
     unmapped = dataset.metadata["unmapped"]
-    if not isinstance(unmapped, dict):
+    if not isinstance(unmapped, list):
         raise TypeError(
-            f"dataset metadata 'unmapped' must be a dict, got {type(unmapped).__name__}"
+            f"dataset metadata 'unmapped' must be a list, got {type(unmapped).__name__}"
         )
-    summary["unmapped"] = {
-        level: [_coerce_unmapped_code(code) for code in codes]
-        for level, codes in unmapped.items()
-    }
+    summary["unmapped"] = [int(code) for code in unmapped]
     summary["study_horizon"] = _study_horizon_summary(dataset)
     return summary
 

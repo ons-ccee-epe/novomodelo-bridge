@@ -34,11 +34,9 @@ import polars as pl
 
 from novomodelo_bridge.comparators.analyze import (
     build_fpha_comparison,
-    one_sided_fpha_metrics,
+    one_sided_plant_metrics,
 )
 from novomodelo_bridge.comparators.code_alignment import (
-    COMPARED,
-    REFERENCE,
     Alignment,
 )
 from novomodelo_bridge.comparators.newave.alignment import plant_submarkets
@@ -65,6 +63,7 @@ from novomodelo_bridge.comparators.operating_points import (
     masked_hydro,
     novomodelo_only_frames,
     novomodelo_points,
+    points_of,
     productivity_frames,
     source_only_frames,
     tie_share,
@@ -92,7 +91,7 @@ from novomodelo_bridge.newave.horizon import stage_dates_for
 from novomodelo_bridge.novomodelo import readers as novomodelo_readers
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping
+    from collections.abc import Mapping
     from pathlib import Path
 
     import pandas as pd
@@ -128,8 +127,15 @@ def compare_operating_points(
     metrics, surface, spill = build_fpha_comparison(
         source_planes, grid, novomodelo_planes, code_to_novomodelo, names
     )
-    one_sided = _one_sided_metrics(
-        hydros, source_planes, novomodelo_planes, case.horizon.start_month
+    one_sided = one_sided_plant_metrics(
+        hydros,
+        source_planes.select(
+            pl.col("newave_code").alias("code"),
+            (pl.col("periodo") - case.horizon.start_month).alias("stage"),
+        ),
+        novomodelo_planes.select(
+            pl.col("hydro_id").alias("code"), pl.col("stage_id").alias("stage")
+        ),
     )
     surfaces = {
         "metrics": pl.concat([metrics, *one_sided], how="diagonal"),
@@ -212,8 +218,8 @@ def _point_frames(
 
     frames: dict[str, pl.DataFrame] = {}
     parts: list[ProductivityFrames] = []
-    paired_source = _points_of(source, paired)
-    paired_novomodelo = _points_of(novomodelo, paired)
+    paired_source = points_of(source, paired)
+    paired_novomodelo = points_of(novomodelo, paired)
     if not paired_source.is_empty() and not paired_novomodelo.is_empty():
         paired_source, paired_novomodelo = flag_ties(paired_source, paired_novomodelo)
         frames = {
@@ -241,7 +247,7 @@ def _point_frames(
                     paired,
                 )
             )
-    if not _points_of(source, reference_only).is_empty():
+    if not points_of(source, reference_only).is_empty():
         keys = {k for k in source_by_key if k[0] in reference_only}
         model = _source_model(case, cadastro, source, source_by_key, grid, keys)
         if model is not None:
@@ -251,58 +257,13 @@ def _point_frames(
                     source_eval, model, _exact_check(source_eval), reference_only
                 )
             )
-    if not _points_of(novomodelo, compared_only).is_empty():
+    if not points_of(novomodelo, compared_only).is_empty():
         parts.append(
             novomodelo_only_frames(
                 novomodelo, novomodelo_by_key, novomodelo_output_dir, compared_only
             )
         )
     return {**frames, **joined_frames(*parts)}
-
-
-def _points_of(points: pl.DataFrame, codes: Collection[int]) -> pl.DataFrame:
-    """*points* of the plants in *codes*; an empty point frame has no columns."""
-    if points.is_empty():
-        return points
-    return points.filter(pl.col("code").is_in(list(codes)))
-
-
-def _one_sided_metrics(
-    hydros: Alignment,
-    source_planes: pl.DataFrame,
-    novomodelo_planes: pl.DataFrame,
-    first_month: int,
-) -> list[pl.DataFrame]:
-    """The metric rows of the plants only one side has, from that side's planes."""
-    sides = (
-        (
-            REFERENCE,
-            hydros.only_in_reference,
-            source_planes.select(
-                pl.col("newave_code").alias("code"),
-                (pl.col("periodo") - first_month).alias("stage"),
-            ),
-        ),
-        (
-            COMPARED,
-            hydros.only_in_compared,
-            novomodelo_planes.select(
-                pl.col("hydro_id").alias("code"), pl.col("stage_id").alias("stage")
-            ),
-        ),
-    )
-    frames = []
-    for side, plants, planes in sides:
-        names = {plant.code: plant.name for plant in plants}
-        counts = {
-            (int(code), int(stage)): int(count)
-            for code, stage, count in planes.filter(pl.col("code").is_in(list(names)))
-            .group_by("code", "stage")
-            .len()
-            .iter_rows()
-        }
-        frames.append(one_sided_fpha_metrics(counts, names, side))
-    return frames
 
 
 def _source_points(

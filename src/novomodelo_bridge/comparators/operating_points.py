@@ -67,7 +67,7 @@ from novomodelo_bridge.core.units import HM3_TO_MWH_PER_RHO
 from novomodelo_bridge.novomodelo import readers as novomodelo_readers
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
     from pathlib import Path
     from typing import Any
 
@@ -1161,6 +1161,13 @@ def novomodelo_only_frames(
         sweeps = {"novomodelo_planes_own": _own_sweep(planes, m, q_axis)}
         curves.extend(_curve_rows(novomodelo_id, stage, q_axis, sweeps))
     return split, *_fit_and_slice_frames(rows, curves)
+
+
+def points_of(points: pl.DataFrame, codes: Collection[int]) -> pl.DataFrame:
+    """*points* of the plants in *codes*; an empty point frame has no columns."""
+    if points.is_empty():
+        return points
+    return points.filter(pl.col("code").is_in(list(codes)))
 
 
 def joined_frames(*parts: ProductivityFrames) -> dict[str, pl.DataFrame]:

@@ -12,7 +12,6 @@ import pytest
 
 from novomodelo_bridge.cli.verdict import (
     SCHEMA_VERSION,
-    _coerce_unmapped_code,
     build_verdict,
     check_summary,
     compare_summary,
@@ -58,7 +57,7 @@ class TestBuildVerdict:
             "summary",
             "diagnostics",
         ]
-        assert doc["schema_version"] == 2
+        assert doc["schema_version"] == 3
         assert doc["schema_version"] == SCHEMA_VERSION
         assert doc["command"] == "convert newave"
         assert doc["status"] == "ok"
@@ -241,21 +240,6 @@ class TestNewaveDatasetSummary:
         assert dataset.metadata[METADATA_KEY] == _HORIZON.to_dict()
 
 
-class TestCoerceUnmappedCode:
-    """`decomp_dataset_summary`'s `unmapped` coercion — regression for the
-    network level's `[de, para]` corridor pairs (which crashed `int([...])`)."""
-
-    def test_scalar_code_coerced_to_int(self) -> None:
-        assert _coerce_unmapped_code(86) == 86
-        assert isinstance(_coerce_unmapped_code(224), int)
-
-    def test_corridor_pair_kept_as_list_of_ints(self) -> None:
-        # A `line`-level unmapped entry is a `[submarket_de, submarket_para]`
-        # pair, not a scalar code — it must survive as a list, not raise.
-        assert _coerce_unmapped_code([-1, 1]) == [-1, 1]
-        assert _coerce_unmapped_code((2, -1)) == [2, -1]
-
-
 class TestDecompDatasetSummary:
     """``decomp_dataset_summary`` -- the ``compare decomp --json`` payload
     builder, sourced entirely from the canonical ``ComparisonDataset``."""
@@ -322,11 +306,9 @@ class TestDecompDatasetSummary:
         summary = decomp_dataset_summary(dataset)
 
         unmapped = summary["unmapped"]
-        assert unmapped == {"hydro": [], "thermal": [86, 224], "bus": []}
-        assert isinstance(unmapped, dict)
-        assert all(
-            isinstance(code, int) for codes in unmapped.values() for code in codes
-        )
+        assert unmapped == [86, 224]
+        assert isinstance(unmapped, list)
+        assert all(isinstance(code, int) for code in unmapped)
 
     def test_all_close_dataset_lists_no_far_variable(self) -> None:
         dataset = _fake_dataset(all_close=True)
@@ -345,7 +327,7 @@ class TestDecompDatasetSummary:
         assert summary["total"] == 0
         assert summary["stages"] == 0
         assert summary["variables"] == []
-        assert summary["unmapped"] == {"hydro": [], "thermal": [], "bus": []}
+        assert summary["unmapped"] == []
 
 
 _FACTS: dict[str, Any] = {

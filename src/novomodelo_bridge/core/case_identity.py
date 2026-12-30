@@ -3,20 +3,21 @@ entities.
 
 A conversion writes each entity's id and name from the deck: the id is the
 deck's code, and a case converted before ids took the deck's codes numbers its
-hydro plants, thermal plants and buses by position. A command that reads a
-deck and a case together therefore pairs them by name (:func:`name_key`), and
-refuses a case numbered by position (:func:`refuse_positional_case`, code
-``case-numbered-by-position``). A deck the case was
-not converted from shows as a different set of hydro plant names, or as a
-thermal plant or bus name the case lacks. Every command that reads a run output
-checks that it holds only the case's hydros.
+hydro plants, thermal plants and buses by position. A command that reads a deck
+with a case refuses a case numbered by position
+(:func:`refuse_positional_case`, code ``case-numbered-by-position``). The
+``compare`` commands then pair entities by code, while ``export dessem`` pairs
+them by name (:func:`pair_by_name`), where a deck the case was not converted
+from shows as a different set of hydro plant names, or as a thermal plant or bus
+name the case lacks. Every command that reads a run output checks that it holds
+only the case's hydros.
 """
 
 from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 
@@ -61,47 +62,17 @@ class CaseIds:
         """The case's id of the deck's hydro *deck_id*."""
         return self.hydros.get(deck_id, deck_id)
 
-    def thermal(self, deck_id: int) -> int:
-        """The case's id of the deck's thermal *deck_id*."""
-        return self.thermals.get(deck_id, deck_id)
-
-    def bus(self, deck_id: int) -> int:
-        """The case's id of the deck's bus *deck_id*."""
-        return self.buses.get(deck_id, deck_id)
-
-    def deck_hydro(self, case_id: int) -> int | None:
-        """The deck's id of the case's hydro *case_id*; ``None`` when no
-        entity of the deck has that id in the case."""
-        return _deck_id(self.hydros, self._deck_hydros, case_id)
-
-    def deck_thermal(self, case_id: int) -> int | None:
-        """The deck's id of the case's thermal *case_id*, as :meth:`deck_hydro`."""
-        return _deck_id(self.thermals, self._deck_thermals, case_id)
-
     def deck_bus(self, case_id: int) -> int | None:
-        """The deck's id of the case's bus *case_id*, as :meth:`deck_hydro`."""
-        return _deck_id(self.buses, self._deck_buses, case_id)
-
-    @cached_property
-    def _deck_hydros(self) -> dict[int, int]:
-        return {case_id: deck_id for deck_id, case_id in self.hydros.items()}
-
-    @cached_property
-    def _deck_thermals(self) -> dict[int, int]:
-        return {case_id: deck_id for deck_id, case_id in self.thermals.items()}
+        """The deck's id of the case's bus *case_id*; ``None`` when no bus of
+        the deck has that id in the case."""
+        if case_id in self._deck_buses:
+            return self._deck_buses[case_id]
+        # A deck id the pairing moved names no bus of the case under that id.
+        return None if case_id in self.buses else case_id
 
     @cached_property
     def _deck_buses(self) -> dict[int, int]:
         return {case_id: deck_id for deck_id, case_id in self.buses.items()}
-
-
-def _deck_id(
-    case_of: Mapping[int, int], deck_of: Mapping[int, int], case_id: int
-) -> int | None:
-    if case_id in deck_of:
-        return deck_of[case_id]
-    # A deck id the pairing moved names no entity of the case under that id.
-    return None if case_id in case_of else case_id
 
 
 def pair_by_name(deck: EntityNames, case: EntityNames) -> CaseIds:
@@ -125,24 +96,6 @@ def pair_by_name(deck: EntityNames, case: EntityNames) -> CaseIds:
         thermals=_ids_by_name("thermal plant", deck.thermals, case.thermals),
         buses=_ids_by_name("bus", deck.buses, case.buses),
     )
-
-
-def pair_with_case(
-    case: EntityNames | None, deck: Callable[[], EntityNames]
-) -> tuple[CaseIds, list[int]]:
-    """The ids *case* gives the entities of the *deck* names, paired by name,
-    and the case's hydro ids.
-
-    With no *case* every deck id stands in for the case's and *deck* is not
-    called.
-
-    Raises:
-        CaseIdentityError: the case was not converted from the deck, or a
-            name repeats (:func:`pair_by_name`).
-    """
-    if case is None:
-        return CaseIds(), []
-    return pair_by_name(deck(), case), list(case.hydros)
 
 
 def _hydro_ids(deck: Mapping[int, str], case: Mapping[int, str]) -> dict[int, int]:

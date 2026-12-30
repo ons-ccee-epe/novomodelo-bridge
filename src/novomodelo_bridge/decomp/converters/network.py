@@ -574,7 +574,6 @@ def convert_lines(
     """
     calendar = case.calendar
     dense = _ia_dense(case.dadger, calendar)
-    op_date = case.start_date.isoformat()
 
     pairs = sorted(
         dense,
@@ -595,7 +594,7 @@ def convert_lines(
             {
                 "id": line_id,
                 "name": f"{pair[0]}-{pair[1]}",
-                "operational_start_date": op_date,
+                "operational_start_date": case.start_date.isoformat(),
                 "source_bus_id": id_map.bus_id_by_name(pair[0]),
                 "target_bus_id": id_map.bus_id_by_name(pair[1]),
                 "capacity": {

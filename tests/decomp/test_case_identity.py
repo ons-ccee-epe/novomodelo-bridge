@@ -84,8 +84,8 @@ class TestDeckEntityNames:
 
         assert ids.hydro(1) == 0
         assert ids.hydro(275) == sorted(names.hydros).index(275)
-        assert ids.bus(TRANSHIPMENT_BUS_ID) == 5
-        assert ids.bus(11) == 4
+        assert ids.buses[TRANSHIPMENT_BUS_ID] == 5
+        assert ids.buses[11] == 4
 
 
 class TestRegisteredHydros:

@@ -2,7 +2,7 @@
 means.
 
 Reads the source model MEDIAS / pmo.dat output and Novomodelo simulation parquets, pairs
-their entities as a ``NewaveAlignment`` says, and computes per-variable absolute and
+their entities as a ``SystemAlignment`` says, and computes per-variable absolute and
 relative differences.
 """
 
@@ -24,14 +24,19 @@ from novomodelo_bridge.comparators.code_alignment import (
     CodedEntity,
     LineAlignment,
     LineEnds,
-    Side,
+    SystemAlignment,
+    line_flows,
 )
 from novomodelo_bridge.comparators.line_ties import mark_tied_lines
 from novomodelo_bridge.comparators.model import (
     PercentileData,
     ResultComparison,
     SideValue,
+    line_side_values,
+    realized_productivity,
     result_diff,
+    side_values,
+    unmatched_values,
 )
 from novomodelo_bridge.comparators.plant_buses import merge_shared_plant_buses
 from novomodelo_bridge.core.agreement import DEFAULT_TOLERANCE
@@ -46,7 +51,6 @@ from novomodelo_bridge.core.diagnostics import (
 from novomodelo_bridge.core.pandas_utils import as_int
 from novomodelo_bridge.novomodelo.case_io import case_dir_for
 from novomodelo_bridge.novomodelo.hydro_derived import (
-    MIN_TURBINED_M3S,
     with_realized_slack_flows,
 )
 
@@ -54,7 +58,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
-    from novomodelo_bridge.comparators.newave.alignment import NewaveAlignment
     from novomodelo_bridge.newave.case import NewaveCase
 
 _LOG = logging.getLogger(__name__)
@@ -305,14 +308,8 @@ def _novomodelo_hydro_values(
 def _realized_productivity(
     values: Mapping[tuple[int, int, str], float],
 ) -> dict[tuple[int, int, str], float]:
-    """Generation over turbined flow, in MW per m³/s, per plant and stage that
-    turbines more than ``MIN_TURBINED_M3S`` (below it the ratio is 0/0 noise)."""
     return {
-        (code, stage, "productivity_mw_per_m3s"): round(generation / turbined, 4)
-        for (code, stage, variable), turbined in values.items()
-        if variable == "turbined_m3s"
-        and turbined > MIN_TURBINED_M3S
-        and (generation := values.get((code, stage, "generation_mw"))) is not None
+        key: round(value, 4) for key, value in realized_productivity(values).items()
     }
 
 
@@ -339,30 +336,6 @@ def _paired_results(
     ]
 
 
-def _side_values(
-    entity_type: str,
-    entities: Sequence[CodedEntity],
-    values: Mapping[tuple[int, int, str], float],
-    side: Side,
-) -> list[SideValue]:
-    """The values *side* gives the entities only it has."""
-    by_code = {entity.code: entity for entity in entities}
-    return [
-        SideValue(
-            entity_type=entity_type,
-            entity_id=code,
-            entity_name=by_code[code].name or str(code),
-            stage=stage,
-            variable=variable,
-            side=side,
-            value=value,
-            bus=by_code[code].bus,
-        )
-        for (code, stage, variable), value in sorted(values.items())
-        if code in by_code
-    ]
-
-
 def _slack_side_values(
     slacks: pl.DataFrame, plants: Sequence[CodedEntity]
 ) -> list[SideValue]:
@@ -373,7 +346,7 @@ def _slack_side_values(
         for row in slacks.iter_rows(named=True)
         for column in _NW_HYDRO_SLACK_COLUMNS
     }
-    return _side_values("hydro", plants, values, REFERENCE)
+    return side_values("hydro", plants, values, REFERENCE)
 
 
 def _compare_hydros(
@@ -382,9 +355,10 @@ def _compare_hydros(
     hydros: Alignment,
     novomodelo_meta: dict[int, dict],
     reference_min_storage: Mapping[int, float],
-) -> tuple[list[ResultComparison], list[SideValue]]:
+) -> tuple[list[ResultComparison], list[SideValue], list[SideValue]]:
     """Compare the paired hydro plants; a plant only one side has keeps its own
-    values, outside the comparison."""
+    values, outside the comparison, as does a paired plant's value the other
+    side lacks (the third list)."""
     labels = {pair.code: pair.label for pair in hydros.pairs}
     lone = [entity.code for entity in hydros.only_in_reference]
     nw_values = _nw_hydro_values(
@@ -408,29 +382,33 @@ def _compare_hydros(
         *_paired_results("hydro", labels, nw_productivity, novomodelo_productivity),
     ]
     one_sided = [
-        *_side_values(
+        *side_values(
             "hydro",
             hydros.only_in_reference,
             {**nw_values, **nw_productivity},
             REFERENCE,
         ),
-        *_side_values(
+        *side_values(
             "hydro",
             hydros.only_in_compared,
             {**novomodelo_values, **novomodelo_productivity},
             COMPARED,
         ),
     ]
-    return results, one_sided
+    return (
+        results,
+        one_sided,
+        unmatched_values("hydro", labels, nw_values, novomodelo_values),
+    )
 
 
 def _compare_thermals(
     nw_thermal: pl.DataFrame,
     novomodelo_thermal: pl.DataFrame,
     thermals: Alignment,
-) -> tuple[list[ResultComparison], list[SideValue]]:
-    """Compare the paired thermal plants; a plant only one side has keeps its own
-    values, outside the comparison."""
+) -> tuple[list[ResultComparison], list[SideValue], list[SideValue]]:
+    """Compare the paired thermal plants; what only one side has is returned as
+    in :func:`_compare_hydros`."""
     offset = _nw_stage_offset(nw_thermal)
     nw_values = {
         (int(row["newave_code"]), int(row["stage"]) - offset, "generation_mw"): float(
@@ -451,11 +429,12 @@ def _compare_thermals(
     return (
         _paired_results("thermal", labels, nw_values, novomodelo_values),
         [
-            *_side_values("thermal", thermals.only_in_reference, nw_values, REFERENCE),
-            *_side_values(
+            *side_values("thermal", thermals.only_in_reference, nw_values, REFERENCE),
+            *side_values(
                 "thermal", thermals.only_in_compared, novomodelo_values, COMPARED
             ),
         ],
+        unmatched_values("thermal", labels, nw_values, novomodelo_values),
     )
 
 
@@ -488,9 +467,9 @@ def _compare_buses(
     novomodelo_bus: pl.DataFrame,
     buses: Alignment,
     nw_net_import: pl.DataFrame,
-) -> tuple[list[ResultComparison], list[SideValue]]:
-    """Compare the paired buses/subsystems; a bus only one side has keeps its own
-    values, outside the comparison.
+) -> tuple[list[ResultComparison], list[SideValue], list[SideValue]]:
+    """Compare the paired buses/subsystems; what only one side has is returned
+    as in :func:`_compare_hydros`.
 
     *nw_net_import* is :func:`_nwlistop_net_import`'s frame, on MEDIAS's
     stage numbering; *novomodelo_bus* carries ``net_import_mw`` for the load
@@ -525,9 +504,10 @@ def _compare_buses(
     return (
         _paired_results("bus", labels, nw_values, novomodelo_values),
         [
-            *_side_values("bus", buses.only_in_reference, nw_values, REFERENCE),
-            *_side_values("bus", buses.only_in_compared, novomodelo_values, COMPARED),
+            *side_values("bus", buses.only_in_reference, nw_values, REFERENCE),
+            *side_values("bus", buses.only_in_compared, novomodelo_values, COMPARED),
         ],
+        unmatched_values("bus", labels, nw_values, novomodelo_values),
     )
 
 
@@ -587,23 +567,19 @@ def newave_line_flows(
     add up as in :func:`_nwlistop_net_import`. The months before the study are
     left out.
     """
-    directions: dict[tuple[int, int], tuple[int, float]] = {}
-    for line in deck_lines:
-        directions[(line.source_bus, line.target_bus)] = (line.code, 1.0)
-        directions[(line.target_bus, line.source_bus)] = (line.code, -1.0)
-
-    flows: dict[tuple[int, int], float] = {}
-    for row in nw_intercambio.iter_rows(named=True):
-        ends = (row["from_submarket_code"], row["to_submarket_code"])
-        if ends not in directions or row["value"] is None:
-            continue
-        code, sign = directions[ends]
-        stage = int(row["stage"]) - nw_offset
-        if stage >= 0:
-            flows[(code, stage)] = flows.get((code, stage), 0.0) + sign * float(
-                row["value"]
+    return line_flows(
+        (
+            (
+                row["from_submarket_code"],
+                row["to_submarket_code"],
+                int(row["stage"]) - nw_offset,
+                float(row["value"]),
             )
-    return flows
+            for row in nw_intercambio.iter_rows(named=True)
+            if row["value"] is not None and int(row["stage"]) >= nw_offset
+        ),
+        deck_lines,
+    )
 
 
 def _compare_lines(
@@ -614,7 +590,6 @@ def _compare_lines(
 ) -> tuple[list[ResultComparison], list[SideValue]]:
     """Compare the net flow of the paired lines, in the case's direction; a line
     only one side has keeps its own flow, outside the comparison."""
-    from novomodelo_bridge.comparators.newave.alignment import line_entity_ids
 
     nw_flows = newave_line_flows(
         nw_intercambio,
@@ -643,23 +618,7 @@ def _compare_lines(
         for (code, stage), value in sorted(nw_flows.items())
         if code == pair.reference.code and (pair.compared.code, stage) in case_flows
     ]
-    entity_ids = line_entity_ids(lines)
-    flows_by_side = {REFERENCE: nw_flows, COMPARED: case_flows}
-    one_sided = [
-        SideValue(
-            entity_type="line",
-            entity_id=entity_ids[line],
-            entity_name=line.name,
-            stage=stage,
-            variable="net_flow_mw",
-            side=side,
-            value=value,
-        )
-        for line, side in lines.one_sided
-        for (code, stage), value in sorted(flows_by_side[side].items())
-        if code == line.code
-    ]
-    return results, one_sided
+    return results, line_side_values(lines, nw_flows, case_flows)
 
 
 _SYSTEM_SPILLAGE_VAR_MAP: dict[str, str] = {
@@ -844,6 +803,7 @@ class _MediasComparison:
 
     results: list[ResultComparison] = field(default_factory=list)
     one_sided: list[SideValue] = field(default_factory=list)
+    unmatched: list[SideValue] = field(default_factory=list)
     nw_hydro: pl.DataFrame = field(default_factory=pl.DataFrame)
     novomodelo_hydro: pl.DataFrame = field(default_factory=pl.DataFrame)
     novomodelo_thermal: pl.DataFrame = field(default_factory=pl.DataFrame)
@@ -868,7 +828,7 @@ def _compare_medias(
     source_dir: Path,
     novomodelo_output_dir: Path,
     entities: _EntityMetadata,
-    aligned: NewaveAlignment,
+    aligned: SystemAlignment,
     reference_min_storage: Mapping[int, float],
 ) -> _MediasComparison:
     """Compare the MEDIAS hydro/thermal/bus means and the nwlistop interchange."""
@@ -886,13 +846,14 @@ def _compare_medias(
 
     results: list[ResultComparison] = []
     one_sided: list[SideValue] = []
+    unmatched: list[SideValue] = []
 
     nw_hydro = read_medias_hydro(source_dir)
     novomodelo_hydro = _novomodelo_hydro(novomodelo_output_dir)
     nw_offset, nw_max_stage_1based = _nw_stage_range(nw_hydro)
     if not nw_hydro.is_empty() or not novomodelo_hydro.is_empty():
         _LOG.info("Comparing hydro results...")
-        rows, lone = _compare_hydros(
+        rows, lone, extra = _compare_hydros(
             nw_hydro,
             novomodelo_hydro,
             aligned.hydros,
@@ -901,6 +862,7 @@ def _compare_medias(
         )
         results.extend(rows)
         one_sided.extend(lone)
+        unmatched.extend(extra)
     nw_hydro_slacks = _compute_nw_hydro_slacks(
         nw_hydro,
         [
@@ -916,16 +878,19 @@ def _compare_medias(
     novomodelo_thermal = read_novomodelo_thermal_means(novomodelo_output_dir)
     if not nw_thermal.is_empty() or not novomodelo_thermal.is_empty():
         _LOG.info("Comparing thermal results...")
-        rows, lone = _compare_thermals(nw_thermal, novomodelo_thermal, aligned.thermals)
+        rows, lone, extra = _compare_thermals(
+            nw_thermal, novomodelo_thermal, aligned.thermals
+        )
         results.extend(rows)
         one_sided.extend(lone)
+        unmatched.extend(extra)
 
     nw_intercambio = read_nwlistop_intercambio(source_dir)
     nw_system = read_medias_market(source_dir)
     novomodelo_bus = read_novomodelo_bus_means(novomodelo_output_dir)
     if not nw_system.is_empty() or not novomodelo_bus.is_empty():
         _LOG.info("Comparing bus results...")
-        rows, lone = _compare_buses(
+        rows, lone, extra = _compare_buses(
             nw_system,
             novomodelo_bus,
             aligned.buses,
@@ -933,6 +898,7 @@ def _compare_medias(
         )
         results.extend(rows)
         one_sided.extend(lone)
+        unmatched.extend(extra)
 
     # nw_offset is the MEDIAS-derived study-start offset (e.g., 9 for a
     # September-start study). int*.out files emit absolute the source model stages
@@ -951,6 +917,7 @@ def _compare_medias(
     return _MediasComparison(
         results=merge_shared_plant_buses(results, novomodelo_output_dir),
         one_sided=one_sided,
+        unmatched=unmatched,
         nw_hydro=nw_hydro,
         novomodelo_hydro=novomodelo_hydro,
         novomodelo_thermal=novomodelo_thermal,
@@ -1159,7 +1126,7 @@ def _generic_constraint_fields(
     source_dir: Path,
     novomodelo_output_dir: Path,
     medias: _MediasComparison,
-    aligned: NewaveAlignment,
+    aligned: SystemAlignment,
 ) -> _GenericConstraintFields:
     """Both models' generic-constraint LHS (RE/AGRINT/VminOP) and their bounds.
 
@@ -1228,9 +1195,27 @@ def study_horizon_record(case: NewaveCase) -> ComparedHorizon:
     )
 
 
+def _reference_min_storage(case: NewaveCase, codes: Iterable[int]) -> dict[int, float]:
+    """The lowest storage (hm³) each plant of *codes* operates at, as the
+    conversion reads it: :func:`operating_storage_range` on the registry with
+    the permanent overrides. A plant with no volume there is left out."""
+    from novomodelo_bridge.newave.converters.hydro import read_cadastro
+    from novomodelo_bridge.newave.converters.hydro.geometry import (
+        operating_storage_range,
+    )
+
+    cadastro = read_cadastro(case)
+    floors = {
+        code: operating_storage_range(cadastro.loc[code])[0]
+        for code in codes
+        if code in cadastro.index
+    }
+    return {code: floor for code, floor in floors.items() if not math.isnan(floor)}
+
+
 def compare_results(
     case: NewaveCase,
-    aligned: NewaveAlignment,
+    aligned: SystemAlignment,
     novomodelo_output_dir: Path,
     tolerance: float = DEFAULT_TOLERANCE,
 ) -> ComparisonDataset:
@@ -1281,10 +1266,9 @@ def compare_results(
     )
 
     entities = _read_entity_metadata(case, novomodelo_output_dir, aligned.buses)
-    reference_min_storage = {
-        int(code): float(volume)
-        for code, volume in case.hidr.cadastro["volume_minimo"].dropna().items()
-    }
+    reference_min_storage = _reference_min_storage(
+        case, [entity.code for entity in aligned.hydros.only_in_reference]
+    )
 
     # The source-model result files (MEDIAS-*.CSV, nwlistop-*.out) live directly
     # in the case directory (no saidas/ subfolder).
@@ -1379,13 +1363,14 @@ def compare_results(
     )
 
     # NEWAVE's last stage bounds the case's values, as for every other frame.
-    one_sided = [
-        value
-        for value in medias.one_sided
-        if max_stage is None or value.stage <= max_stage
-    ]
+    one_sided, unmatched = (
+        [v for v in values if max_stage is None or v.stage <= max_stage]
+        for values in (medias.one_sided, medias.unmatched)
+    )
 
     _LOG.info("Results comparison: %d total comparisons", len(results))
-    dataset = build_results_dataset(results, pctiles, tolerance, one_sided=one_sided)
+    dataset = build_results_dataset(
+        results, pctiles, tolerance, one_sided=one_sided, unmatched=unmatched
+    )
     dataset.metadata[METADATA_KEY] = study_horizon_record(case).to_dict()
     return dataset
