@@ -84,21 +84,21 @@ Uma matriz por diretório do caso. As linhas são os arquivos do deck (no DECOMP
 
 ### `scenarios/`
 
-| Arquivo do deck | `inflow_seasonal_stats.parquet` | `external_inflow_scenarios.parquet` | `load_seasonal_stats.parquet` | `load_factors.json` | `external_load_scenarios.parquet` | `non_controllable_stats.parquet` | `non_controllable_factors.json` | `external_ncs_scenarios.parquet` |
-| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| `dadger.rvN` › `AC` |  | ● |  |  |  |  |  |  |
-| `dadger.rvN` › `CT` | ● | ● | ● | ● | ● | ● | ● | ● |
-| `dadger.rvN` › `CX` |  | ● |  |  |  |  |  |  |
-| `dadger.rvN` › `DP` | ● | ● | ● | ● | ● | ● | ● | ● |
-| `dadger.rvN` › `DT` | ● | ● | ● | ● | ● | ● | ● | ● |
-| `dadger.rvN` › `PQ` |  |  |  |  |  | ● | ● | ● |
-| `dadger.rvN` › `RI` |  |  | ● | ● | ● |  |  |  |
-| `dadger.rvN` › `SB` | ● | ● | ● | ● | ● | ● | ● | ● |
-| `dadger.rvN` › `UH` | ● | ● | ● | ● | ● | ● | ● | ● |
-| `vazoes.rvN` |  | ● |  |  | ● |  |  | ● |
-| `hidr.dat` |  | ● | ● | ● | ● |  |  |  |
-| `renovaveis*` (opcional) |  |  |  |  |  | ● | ● | ● |
-| `cortesh.dat` (opcional) |  | ● |  |  |  |  |  |  |
+| Arquivo do deck | `external_inflow_scenarios.parquet` | `load_seasonal_stats.parquet` | `load_factors.json` | `external_load_scenarios.parquet` | `non_controllable_stats.parquet` | `non_controllable_factors.json` | `external_ncs_scenarios.parquet` |
+| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| `dadger.rvN` › `AC` | ● |  |  |  |  |  |  |
+| `dadger.rvN` › `CT` | ● | ● | ● | ● | ● | ● | ● |
+| `dadger.rvN` › `CX` | ● |  |  |  |  |  |  |
+| `dadger.rvN` › `DP` | ● | ● | ● | ● | ● | ● | ● |
+| `dadger.rvN` › `DT` | ● | ● | ● | ● | ● | ● | ● |
+| `dadger.rvN` › `PQ` |  |  |  |  | ● | ● | ● |
+| `dadger.rvN` › `RI` |  | ● | ● | ● |  |  |  |
+| `dadger.rvN` › `SB` | ● | ● | ● | ● | ● | ● | ● |
+| `dadger.rvN` › `UH` | ● | ● | ● | ● | ● | ● | ● |
+| `vazoes.rvN` | ● |  |  | ● |  |  | ● |
+| `hidr.dat` | ● | ● | ● | ● |  |  |  |
+| `renovaveis*` (opcional) |  |  |  |  | ● | ● | ● |
+| `cortesh.dat` (opcional) | ● |  |  |  |  |  |  |
 
 ### `constraints/`
 
@@ -538,21 +538,6 @@ Contratos de importação (`CI`) e exportação (`CE`) de energia com os valores
 | `contracts[].price_per_mwh` | `dadger.rvN` › `CI` › `custo`, `dadger.rvN` › `CE` › `custo`, `dadger.rvN` › `DP` › `duracao` | `custo_k` do estágio 1 ponderado pelas horas de patamar; negativo nas exportações (receita), positivo nas importações. |
 | `contracts[].limits.min_mw` | `dadger.rvN` › `CI` › `limite_inferior`, `dadger.rvN` › `CE` › `limite_inferior`, `dadger.rvN` › `DP` › `duracao` | `limite_inferior_k` do estágio 1 ponderado pelas horas de patamar (em branco lido como 0). |
 | `contracts[].limits.max_mw` | `dadger.rvN` › `CI` › `limite_superior`, `dadger.rvN` › `CE` › `limite_superior`, `dadger.rvN` › `DP` › `duracao` | `limite_superior_k` do estágio 1 ponderado pelas horas de patamar (em branco lido como 0). |
-
-### `scenarios/inflow_seasonal_stats.parquet`
-
-**Lê:** `dadger.rvN` (`SB`, `CT`, `UH`, `DP`, `DT`)  
-**Quando:** sempre.  
-**Código:** `src/novomodelo_bridge/decomp/scenarios.py`
-
-Tabela identidade (média 0, desvio 1) por usina hidráulica e estágio: sob a convenção de vazões explícitas, o ruído padronizado é a própria vazão incremental de `external_inflow_scenarios.parquet`.
-
-| Coluna | Origem | Transformação |
-| --- | --- | --- |
-| `hydro_id` | `dadger.rvN` › `UH` › `codigo_usina` *(derivado)* | O próprio `codigo_usina` das usinas convertidas (registros `UH` com `volume_inicial` preenchido ou marcados `NW`). Com cortes de fronteira a importar, seguem-se as usinas auxiliares de acoplamento (ver `hydros[].id` de `system/hydros.json`), com id `1000 + codigo_usina` e as mesmas linhas identidade. |
-| `stage_id` | `dadger.rvN` › `DP` › `estagio` *(derivado)* | Índice 0-based do estágio do calendário operativo (`estagio` − 1); uma linha por usina e estágio. |
-| `mean_m3s` | — *(constante)* | Sempre 0.0: média nula da convenção identidade, para que a vazão externa entre sem deslocamento. |
-| `std_m3s` | — *(constante)* | Sempre 1.0: desvio unitário da convenção identidade, evitando a patologia de desvio zero no leque terminal. |
 
 ### `scenarios/external_inflow_scenarios.parquet`
 
@@ -1146,7 +1131,7 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 
 ### `dadger.rvN` › `CT`
 
-**Estado:** convertido. **Lido por:** 29 arquivos gerados; ver a visão geral.
+**Estado:** convertido. **Lido por:** 28 arquivos gerados; ver a visão geral.
 
 - `codigo_usina` → `system/thermals.json` › `thermals[].id`
 - `nome_usina` → `system/thermals.json` › `thermals[].name`
@@ -1201,7 +1186,7 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 
 ### `dadger.rvN` › `DP`
 
-**Estado:** convertido. **Lido por:** 32 arquivos gerados; ver a visão geral.
+**Estado:** convertido. **Lido por:** 31 arquivos gerados; ver a visão geral.
 
 - `estagio` → `stages.json` › `policy_graph.nodes[].id`
 - `estagio` → `stages.json` › `policy_graph.nodes[].stage_id`
@@ -1255,7 +1240,6 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 - `estagio` → `constraints/hydro_unit_group_bounds.parquet` › `stage_id`
 - `numero_patamares` → `constraints/hydro_unit_group_bounds.parquet` › `block_id`
 - `duracao_patamar` → `constraints/hydro_unit_group_bounds.parquet` › `max_turbined_m3s`
-- `estagio` → `scenarios/inflow_seasonal_stats.parquet` › `stage_id`
 - `estagio` → `scenarios/load_seasonal_stats.parquet` › `stage_id`
 - `carga` → `scenarios/load_seasonal_stats.parquet` › `mean_mw`
 - `duracao` → `scenarios/load_seasonal_stats.parquet` › `mean_mw`
@@ -1277,7 +1261,7 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 
 ### `dadger.rvN` › `DT`
 
-**Estado:** convertido. **Lido por:** 30 arquivos gerados; ver a visão geral.
+**Estado:** convertido. **Lido por:** 29 arquivos gerados; ver a visão geral.
 
 - `dia, mes, ano` → `stages.json` › `stages[].start_date`
 - `dia, mes, ano` → `stages.json` › `stages[].end_date`
@@ -1720,7 +1704,7 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 
 ### `dadger.rvN` › `SB`
 
-**Estado:** convertido. **Lido por:** 31 arquivos gerados; ver a visão geral.
+**Estado:** convertido. **Lido por:** 30 arquivos gerados; ver a visão geral.
 
 - `codigo_submercado` → `system/buses.json` › `buses[].id`
 - `nome_submercado` → `system/buses.json` › `buses[].name`
@@ -1773,7 +1757,7 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 
 ### `dadger.rvN` › `UH`
 
-**Estado:** convertido em parte. **Lido por:** 31 arquivos gerados; ver a visão geral.
+**Estado:** convertido em parte. **Lido por:** 30 arquivos gerados; ver a visão geral.
 
 - `volume_inicial` → `penalties.json` › `hydro.storage_violation_below_cost`
 - `volume_inicial` → `penalties.json` › `hydro.filling_target_violation_cost`
@@ -1825,7 +1809,6 @@ Para cada arquivo do deck (e, no DECOMP, cada registro): o que ele alimenta e o 
 - `estagio_inicio_producao` → `constraints/hydro_bounds.parquet` › `filling_min_rate_m3s`
 - `codigo_usina` → `constraints/hydro_unit_group_bounds.parquet` › `hydro_id`
 - `volume_inicial` → `constraints/hydro_unit_group_bounds.parquet` › `max_turbined_m3s`
-- `codigo_usina` → `scenarios/inflow_seasonal_stats.parquet` › `hydro_id`
 - `codigo_usina` → `scenarios/external_inflow_scenarios.parquet` › `hydro_id`
 - `configuracao_newave` → `scenarios/external_inflow_scenarios.parquet` › `value_m3s`
 - `codigo_ree` → `constraints/generic_constraints.json` › `constraints[].expression`

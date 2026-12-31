@@ -629,6 +629,19 @@ Captured with the novomodelo-bridge development source that follows the 0.23.2 r
 | --- | --- |
 | The held area against `novomodelo validate` | On the PDE 2035 case, the `hidr.dat` level-to-area polynomial of FORMOSO (493) has its minimum near level 506.1 m, above the plant's minimum level of 505.3 m, so the area falls from 259.24 to 258.93 km² before it grows, and novomodelo refused the converted case. Converted into a new directory by the bridge source that holds the area flat, together with the changes that leave out displaced filling twins and refuse unreadable `vazpast.dat` months, the case's `system/hydro_geometry.parquet` holds the area at the largest value reached at smaller volumes, and the `hydro-geometry-area-flattened` warning lists only FORMOSO, raised from 1432.09 to 1745.33 hm³ by at most 0.316 km² (0.12%). `novomodelo validate`, built from novomodelo `main` before its 0.24.0 release, reports 0 errors and 9 warnings. The solver was not run. Of 20 other local decks, the 12 that convert get no such warning. The other 8, all DECOMP decks, stopped on the zero NCS block factor that novomodelo 0.23.2 refuses, so the DECOMP side of the hold has no real-deck check yet. It is due once the novomodelo-python pin accepts that factor. It needs a novomodelo binary. Captured in December 2026. |
 
+### A March DECOMP deck, with and without its cut files, solved with and without `scenarios/inflow_seasonal_stats.parquet`
+
+The deck is a March 2026 RV3 with three stages from 21 March, a terminal fan of 143 scenarios and 169 plants; with its cut files the converted case carries 19 more plants, the coupling auxiliaries. Each form of the deck is converted into a new directory by the bridge source that still writes `scenarios/inflow_seasonal_stats.parquet` and by the source that does not, and a third case is the first conversion with that file deleted. Novomodelo solves every case with the configuration `convert decomp` writes, on 3 threads.
+
+| Check | Verified |
+| --- | --- |
+| Converted case | The two conversions of each form differ in `conversion_manifest.json`, in the absence of `scenarios/inflow_seasonal_stats.parquet` and, with cut files, in `boundary/manifest.bin`, whose season descriptor no longer lists the plants. Every other file is byte for byte the same. |
+| `novomodelo validate` | Every case is valid, with no errors. |
+| Results | For each form, the three runs write the same bytes in every file under `output/` except ten: the cuts and bases of `output/policy`, every simulation partition and every training table but those listed here are identical. `training/convergence.parquet` and both `solver/iterations.parquet` differ in their timing columns only, `training/timing/iterations.parquet`, the three `metadata.json` and `training/dictionaries/codes.json` in times of the run, `output/policy/manifest.bin` in its season descriptor, and `training/model_provenance.json` in its inflow `estimation_path`, which reads `user_stats_white_noise` with the file and `deterministic` without it. |
+| A boundary converted without the file, in a case that has it | The `boundary/` of the new conversion, copied into the earlier conversion of the same deck, is refused by `novomodelo validate` with one error on `policy.boundary`, which names the first plant that the case models and the boundary does not. The opposite pairing, the earlier `boundary/` in a case without the file, is accepted and gives the results above. |
+
+Captured with novomodelo 0.24.1 and the novomodelo-bridge development source that follows the 0.24.0 release, in December 2026. With cut files the training stopped at the 14th iteration; without them, at the 35th.
+
 ## Excerpts still to capture
 
 These would turn the remaining reader checks into ordinary tests. Take the

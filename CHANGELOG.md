@@ -14,6 +14,13 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Removed
+
+- **BREAKING: `convert decomp` no longer writes
+  `scenarios/inflow_seasonal_stats.parquet`**, a mean of 0 and a deviation of 1
+  that left the results as they are without it. Reconvert DECOMP cases into a
+  new directory: novomodelo refuses the new `boundary/` in a case with the file.
+
 ## [0.24.0] - 2026-12-22
 
 Pairs the bridge with the **novomodelo 0.24.1** release and pins

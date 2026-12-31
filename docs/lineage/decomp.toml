@@ -2657,47 +2657,6 @@ summary = "Limites por (usina, grupo, estágio, patamar) dos `unit_groups` de `s
 # Fragment F — DECOMP: cenários, restrições genéricas e função de custo futuro de fronteira.
 
 # ---------------------------------------------------------------------------
-# scenarios/inflow_seasonal_stats.parquet
-# ---------------------------------------------------------------------------
-[[output]]
-path = "scenarios/inflow_seasonal_stats.parquet"
-kind = "parquet"
-when = ""
-module = "src/novomodelo_bridge/decomp/scenarios.py"
-reads = [
-  { file = "dadger", register = "SB" },
-  { file = "dadger", register = "CT" },
-  { file = "dadger", register = "UH" },
-  { file = "dadger", register = "DP" },
-  { file = "dadger", register = "DT" },
-]
-summary = "Tabela identidade (média 0, desvio 1) por usina hidráulica e estágio: sob a convenção de vazões explícitas, o ruído padronizado é a própria vazão incremental de `external_inflow_scenarios.parquet`."
-
-  [[output.field]]
-  path = "hydro_id"
-  from = [ { file = "dadger", register = "UH", item = "codigo_usina" } ]
-  status = "derived"
-  how = "O próprio `codigo_usina` das usinas convertidas (registros `UH` com `volume_inicial` preenchido ou marcados `NW`). Com cortes de fronteira a importar, seguem-se as usinas auxiliares de acoplamento (ver `hydros[].id` de `system/hydros.json`), com id `1000 + codigo_usina` e as mesmas linhas identidade."
-
-  [[output.field]]
-  path = "stage_id"
-  from = [ { file = "dadger", register = "DP", item = "estagio" } ]
-  status = "derived"
-  how = "Índice 0-based do estágio do calendário operativo (`estagio` − 1); uma linha por usina e estágio."
-
-  [[output.field]]
-  path = "mean_m3s"
-  from = []
-  status = "constant"
-  how = "Sempre 0.0: média nula da convenção identidade, para que a vazão externa entre sem deslocamento."
-
-  [[output.field]]
-  path = "std_m3s"
-  from = []
-  status = "constant"
-  how = "Sempre 1.0: desvio unitário da convenção identidade, evitando a patologia de desvio zero no leque terminal."
-
-# ---------------------------------------------------------------------------
 # scenarios/external_inflow_scenarios.parquet
 # ---------------------------------------------------------------------------
 [[output]]

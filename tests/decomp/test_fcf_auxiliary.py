@@ -15,7 +15,6 @@ from novomodelo_bridge.decomp.fcf.auxiliary import (
     coupling_auxiliary_diagnostic,
     with_auxiliary_external_inflows,
     with_auxiliary_hydros,
-    with_auxiliary_inflow_stats,
     with_auxiliary_productivity,
 )
 from novomodelo_bridge.decomp.fcf.coupling import CouplingAuxiliary
@@ -143,25 +142,6 @@ def test_with_auxiliary_external_inflows_carry_the_planned_inflow_at_the_last_st
         {"stage_id": 1, "scenario_id": 0, "hydro_id": 1001, "value_m3s": 25.0},
         {"stage_id": 1, "scenario_id": 1, "hydro_id": 0, "value_m3s": 7.0},
         {"stage_id": 1, "scenario_id": 1, "hydro_id": 1001, "value_m3s": 0.0},
-    ]
-
-
-def test_with_auxiliary_inflow_stats_add_an_identity_row_per_stage() -> None:
-    table = pa.table(
-        {
-            "hydro_id": pa.array([0, 0], pa.int32()),
-            "stage_id": pa.array([0, 1], pa.int32()),
-            "mean_m3s": [5.0, 6.0],
-            "std_m3s": [1.5, 2.0],
-        }
-    )
-
-    result = with_auxiliary_inflow_stats(table, (_PLANT_1,))
-
-    assert result.schema == table.schema
-    assert result.to_pylist()[2:] == [
-        {"hydro_id": 1001, "stage_id": 0, "mean_m3s": 0.0, "std_m3s": 1.0},
-        {"hydro_id": 1001, "stage_id": 1, "mean_m3s": 0.0, "std_m3s": 1.0},
     ]
 
 

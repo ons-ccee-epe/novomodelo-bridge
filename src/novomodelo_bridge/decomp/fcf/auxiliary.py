@@ -128,25 +128,6 @@ def with_auxiliary_productivity(
     return _appended(table, rows)
 
 
-def with_auxiliary_inflow_stats(
-    table: pa.Table, auxiliaries: Sequence[CouplingAuxiliary]
-) -> pa.Table:
-    """``inflow_seasonal_stats.parquet`` with the identity row (mean 0, std 1)
-    of every stage the table has, per auxiliary."""
-    stage_ids = sorted(set(table.column("stage_id").to_pylist()))
-    rows = [
-        {
-            "hydro_id": auxiliary.hydro_id,
-            "stage_id": stage_id,
-            "mean_m3s": 0.0,
-            "std_m3s": 1.0,
-        }
-        for auxiliary in auxiliaries
-        for stage_id in stage_ids
-    ]
-    return _appended(table, rows)
-
-
 def with_auxiliary_external_inflows(
     table: pa.Table, auxiliaries: Sequence[CouplingAuxiliary], n_stages: int
 ) -> pa.Table:

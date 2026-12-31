@@ -1828,7 +1828,6 @@ _AUXILIARY_FILES = (
     "system/hydro_production_models.json",
     "system/hydro_energy_productivity.parquet",
     "boundary_conditions.json",
-    "scenarios/inflow_seasonal_stats.parquet",
     "scenarios/external_inflow_scenarios.parquet",
 )
 
@@ -1901,6 +1900,7 @@ def test_convert_decomp_case_writes_the_planned_auxiliary_into_every_case_file(
         )
 
     assert _auxiliary_ids(dst) == dict.fromkeys(_AUXILIARY_FILES, expected)
+    assert not (dst / "scenarios" / "inflow_seasonal_stats.parquet").exists()
     assert fcf_inputs.coupling_auxiliaries == (
         (_SALTO_AUXILIARY,) if boundary_fcf else ()
     )

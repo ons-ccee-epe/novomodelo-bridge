@@ -92,7 +92,6 @@ from novomodelo_bridge.decomp.pipeline import (
 )
 from novomodelo_bridge.decomp.scenarios import (
     convert_external_inflows,
-    convert_inflow_stats_identity,
     convert_scenario_probabilities,
     deterministic_external_scenarios,
     inflow_history_absent_diagnostic,
@@ -136,7 +135,7 @@ def _calendar():
 
 def _scenario_case():
     """A ``DecompCase`` carrying only ``calendar`` — the sole cached slot
-    ``convert_external_inflows``/``convert_inflow_stats_identity`` read."""
+    ``convert_external_inflows`` reads."""
     return make_decomp_case(Path("unused"), calendar=_calendar())
 
 
@@ -260,12 +259,6 @@ class TestScenarioEmitters:
         assert "the results do not change" in diagnostic.summary
         for leak in ("zero", "recent_observations", "recent_inflows"):
             assert leak not in diagnostic.summary
-
-    def test_identity_stats(self) -> None:
-        stats = convert_inflow_stats_identity(_scenario_case(), _ID_MAP).to_pandas()
-        assert len(stats) == 2 * 3
-        assert set(stats["mean_m3s"]) == {0.0}
-        assert set(stats["std_m3s"]) == {1.0}
 
     def test_deterministic_external_scenarios_replicate_across_columns(self) -> None:
         stats = pa.table(

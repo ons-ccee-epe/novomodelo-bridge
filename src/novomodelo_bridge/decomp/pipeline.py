@@ -1501,12 +1501,6 @@ def _convert_scenarios(artifacts: DecompCaseArtifacts, writer: CaseWriter) -> No
 
     auxiliaries = artifacts.coupling_auxiliaries
     writer.write_parquet(
-        "scenarios/inflow_seasonal_stats.parquet",
-        auxiliary_conv.with_auxiliary_inflow_stats(
-            scenarios_conv.convert_inflow_stats_identity(case, id_map), auxiliaries
-        ),
-    )
-    writer.write_parquet(
         "scenarios/external_inflow_scenarios.parquet",
         auxiliary_conv.with_auxiliary_external_inflows(
             scenarios_conv.convert_external_inflows(

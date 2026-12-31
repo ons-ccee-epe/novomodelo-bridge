@@ -20,10 +20,10 @@ which takes NEWAVE's split of the flow from the coupling tables.
 The tree is emitted node-natively: every stage draws its openings from
 ``external_inflow_scenarios.parquet`` (trunk column 0, terminal fan columns
 ``0..N-1``), and the per-scenario weights become the terminal branch-edge
-probabilities on the ``policy_graph`` (see ``temporal.convert_stages``). Under
-the identity stochastic convention (μ = 0, σ = 1, order 0) the standardized
-noise equals the natural value. ``terminal_fan_probabilities`` supplies those
-fan weights; ``convert_scenario_probabilities`` is a validation view for
+probabilities on the ``policy_graph`` (see ``temporal.convert_stages``). No
+inflow statistics are written: novomodelo reads each stage's inflow from the
+external scenarios alone. ``terminal_fan_probabilities`` supplies those fan
+weights; ``convert_scenario_probabilities`` is a validation view for
 ``check decomp`` and is not written to the case directory.
 """
 
@@ -896,33 +896,6 @@ def deterministic_external_scenarios(
             "scenario_id": pa.array([r[1] for r in rows], type=pa.int32()),
             entity_column: pa.array([r[2] for r in rows], type=pa.int32()),
             value_out: pa.array([r[3] for r in rows], type=pa.float64()),
-        }
-    )
-
-
-def convert_inflow_stats_identity(
-    case: DecompCase,
-    id_map: DecompIdMap,
-) -> pa.Table:
-    """Identity stats (μ = 0, σ = 1) — the explicit-inflow convention.
-
-    The stochastic model is plumbing here: with these values the
-    standardized noise is the incremental inflow itself, and no fan stage can
-    hit the zero-σ pathology.
-    """
-    hydro_ids: list[int] = []
-    stage_ids: list[int] = []
-    for hydro_id in id_map.hydro_ids:
-        for stage in case.calendar:
-            hydro_ids.append(hydro_id)
-            stage_ids.append(stage.index)
-    n = len(hydro_ids)
-    return pa.table(
-        {
-            "hydro_id": pa.array(hydro_ids, type=pa.int32()),
-            "stage_id": pa.array(stage_ids, type=pa.int32()),
-            "mean_m3s": pa.array([0.0] * n, type=pa.float64()),
-            "std_m3s": pa.array([1.0] * n, type=pa.float64()),
         }
     )
 

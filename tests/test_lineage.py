@@ -61,7 +61,6 @@ _PINNED_TRACED_OUTPUTS: dict[str, frozenset[str]] = {
             "scenarios/external_inflow_scenarios.parquet",
             "scenarios/external_load_scenarios.parquet",
             "scenarios/external_ncs_scenarios.parquet",
-            "scenarios/inflow_seasonal_stats.parquet",
             "scenarios/load_seasonal_stats.parquet",
             "scenarios/non_controllable_factors.json",
             "scenarios/non_controllable_stats.parquet",
