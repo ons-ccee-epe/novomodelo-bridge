@@ -62,7 +62,8 @@ def evaluate_lhs_newave(
     The constraint terms reference case entity ids. A hydro term reads the deck
     plant whose code is that id, and a line term reads the deck line paired with
     the case line, signed in the case line's direction. A term on a hydro or
-    line the deck lacks is left out of the sum.
+    line the deck lacks is left out of the sum, which ``omits_terms`` marks: the
+    case's own left-hand side still holds that term.
 
     The source model outputs are stage-level (block-collapsed) — MEDIAS values are
     monthly means and ``int*.out`` ``TOTAL`` rows already average over blocks weighted
@@ -99,15 +100,16 @@ def evaluate_lhs_newave(
     -------
     polars.DataFrame
         Columns: ``constraint_id`` (Int32), ``stage_id`` (Int32, 0-based),
-        ``lhs_value`` (Float64).  One row per (constraint, stage) pair that has at least
-        one term on a deck entity.  A stage missing the value of such a term produces
-        no row (rather than a zero); this avoids misrepresenting "no source-model
-        data" as "LHS = 0".
+        ``lhs_value`` (Float64), ``omits_terms`` (Boolean).  One row per
+        (constraint, stage) pair that has at least one term on a deck entity.  A
+        stage missing the value of such a term produces no row (rather than a
+        zero); this avoids misrepresenting "no source-model data" as "LHS = 0".
     """
     schema = {
         "constraint_id": pl.Int32,
         "stage_id": pl.Int32,
         "lhs_value": pl.Float64,
+        "omits_terms": pl.Boolean,
     }
     skipped = unsupported_constraint_ids(resolved.terms, _NEWAVE_KINDS)
     terms = resolved.terms.filter(~pl.col("constraint_id").is_in(list(skipped)))
@@ -186,6 +188,7 @@ def evaluate_lhs_newave(
                         "constraint_id": cid,
                         "stage_id": stage,
                         "lhs_value": sum(contributions),
+                        "omits_terms": len(contributions) < group.height,
                     }
                 )
 

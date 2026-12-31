@@ -342,6 +342,7 @@ before anything is read.
 | Another file is present and cannot be read | 2 |
 | The case was converted before 0.24.0 and numbers its entities by position (`case-numbered-by-position`, naming the side) | 2 |
 | The run output holds a hydro id its case's `hydros.json` does not, left from an earlier conversion of the case (`case-deck-mismatch`, naming the side) | 2 |
+| `hydros.json`, `thermals.json`, `buses.json` or `lines.json` gives one id to two entries | 2 |
 | Invalid command line | 2 |
 | Both outputs are read | 0 |
 

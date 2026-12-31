@@ -6,6 +6,7 @@ module without risking a cycle.
 
 from __future__ import annotations
 
+from itertools import groupby
 from typing import TYPE_CHECKING, Any
 
 import polars as pl
@@ -129,6 +130,28 @@ _REAL_SUBMARKET_ORDER: list[str] = [
 ]
 
 
+def band_polygon(
+    stages: Sequence[int],
+    p10: Sequence[float | None],
+    p90: Sequence[float | None],
+) -> dict[str, list[float | None]]:
+    """The ``x`` and ``y`` of a ``toself`` band: one closed shape per run of
+    stages with values, so a stage without them gets no band."""
+    x: list[float | None] = []
+    y: list[float | None] = []
+    points = zip(stages, p10, p90, strict=True)
+    for has_values, group in groupby(points, lambda point: None not in point):
+        if not has_values:
+            continue
+        run = list(group)
+        if x:
+            x.append(None)
+            y.append(None)
+        x += [stage for stage, _, _ in run + run[::-1]]
+        y += [high for _, _, high in run] + [low for _, low, _ in run[::-1]]
+    return {"x": x, "y": y}
+
+
 def _aggregate_percentile_traces(
     pct_df: pl.DataFrame | None,
     variable: str,
@@ -156,8 +179,7 @@ def _aggregate_percentile_traces(
 
     return [
         {
-            "x": stages + stages[::-1],
-            "y": p90 + p10[::-1],
+            **band_polygon(stages, p10, p90),
             "fill": "toself",
             "fillcolor": _BAND_FILL,
             "line": {"color": _BAND_LINE},

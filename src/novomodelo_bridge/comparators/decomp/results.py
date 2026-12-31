@@ -439,7 +439,7 @@ def _result_comparisons(
         for var in applicable:
             nw_val = row[var.source_column]
             novomodelo_val = row[var.novomodelo_column]
-            if nw_val is None or novomodelo_val is None:
+            if any(v is None or math.isnan(v) for v in (nw_val, novomodelo_val)):
                 continue
             nw_value = float(nw_val)
             novomodelo_value = float(novomodelo_val)
@@ -1799,6 +1799,9 @@ class _AlignedDecompFrames:
     nw_market: pl.DataFrame = field(default_factory=pl.DataFrame)
     nw_net_load: pl.DataFrame = field(default_factory=pl.DataFrame)
     nw_sin: pl.DataFrame = field(default_factory=pl.DataFrame)
+    # The DECOMP rows and the codes of the plants it does not operate.
+    idle_hydro: pl.DataFrame = field(default_factory=pl.DataFrame)
+    idle_hydro_codes: tuple[int, ...] = ()
 
 
 def _read_aligned_frames(
@@ -1821,7 +1824,7 @@ def _read_aligned_frames(
         alignment = align_case_entities(case, novomodelo_output_dir)
     id_map = case.id_map
 
-    hydro_codes = _operated_hydro_ids(id_map)
+    hydro_codes = {code: id_map.hydro_id(code) for code in id_map.hydro_codes}
     gnl_codes = [plant.code for plant in _gnl_plants(case)]
     thermal_codes = {code: id_map.thermal_id(code) for code in id_map.thermal_codes}
     thermal_codes |= {code: code for code in gnl_codes}
@@ -1830,6 +1833,13 @@ def _read_aligned_frames(
     source_hydro, unmapped_hydro = _hydro_side(
         decomp_dir, hydro_codes, probabilities=probabilities
     )
+    idle_hydro = source_hydro
+    if not source_hydro.is_empty():
+        dormant = pl.col("entity_id").is_in(id_map.dormant_hydro_codes)
+        source_hydro, idle_hydro = (
+            source_hydro.filter(~dormant),
+            source_hydro.filter(dormant),
+        )
     source_thermal, unmapped_thermal = _thermal_side(
         decomp_dir, thermal_codes, probabilities=probabilities, gnl_codes=gnl_codes
     )
@@ -1893,6 +1903,8 @@ def _read_aligned_frames(
         nw_market=nw_market,
         nw_net_load=nw_net_load,
         nw_sin=nw_sin,
+        idle_hydro=idle_hydro,
+        idle_hydro_codes=id_map.idle_hydro_codes,
     )
 
 
@@ -2791,12 +2803,34 @@ def _side_only_values(
     )
 
 
+def _idle_hydro_values(aligned: _AlignedDecompFrames) -> list[SideValue]:
+    """Each side's values of the plants DECOMP does not operate: they are
+    compared with nothing and join that side's aggregates."""
+    canonical = {v: _CANONICAL_VARIABLE[(v.level, v.name)] for v in _HYDRO_VARIABLES}
+    reference = _frame_values(
+        aligned.idle_hydro, {v.source_column: name for v, name in canonical.items()}
+    )
+    compared = _frame_values(
+        aligned.novomodelo_hydro,
+        {v.novomodelo_column: name for v, name in canonical.items()},
+    )
+    labels = {
+        code: aligned.hydro_names.get(code, str(code))
+        for code in aligned.idle_hydro_codes
+    }
+    return [
+        *unmatched_values("hydro", labels, reference, {}),
+        *unmatched_values("hydro", labels, {}, compared),
+    ]
+
+
 def _aligned_result_comparisons(
     aligned: _AlignedDecompFrames,
 ) -> tuple[list[ResultComparison], list[SideValue], list[SideValue]]:
     """The hydro, realized-productivity, thermal and bus result rows, then the
-    values of the entities only one side has and the unmatched values of the
-    paired ones (:func:`_side_only_values`)."""
+    values of the entities only one side has, and the values that reach the
+    aggregates alone: the unmatched ones of the paired entities
+    (:func:`_side_only_values`) and those of the idle plants."""
     results: list[ResultComparison] = []
     hydro_results = _result_comparisons(
         aligned.source_hydro,
@@ -2847,6 +2881,7 @@ def _aligned_result_comparisons(
         lone, extra = _side_only_values(source, novomodelo, variables, alignment)
         one_sided.extend(lone)
         unmatched.extend(extra)
+    unmatched.extend(_idle_hydro_values(aligned))
     return results, one_sided, unmatched
 
 

@@ -173,6 +173,41 @@ def _solved_total(base: float, entities: int) -> float:
     return base * entities * (entities + 1) / 2
 
 
+@pytest.mark.parametrize("command", ["newave", "decomp"])
+def test_a_line_id_the_case_repeats_is_an_error_envelope(
+    command: str, tmp_path: Path
+) -> None:
+    if command == "newave":
+        deck = finished_run_copy(NEWAVE_MINI_DECK, tmp_path / "deck", "newave")
+        names = newave_deck_names(NewaveCase.from_directory(deck))
+        lines = tuple(
+            (f"{a}_{b}", names.buses[a], names.buses[b]) for a, b in _NEWAVE_LINES
+        )
+    else:
+        deck = finished_run_copy(_DECOMP_MINI_DECK, tmp_path / "deck", "decomp")
+        names = decomp_deck_names(DecompCase.from_directory(deck))
+        lines = _DECOMP_LINES
+    numbering = _Numbering(
+        hydro=tuple(sorted(names.hydros)),
+        thermal=tuple(sorted(names.thermals)),
+        bus=tuple(sorted(names.buses)),
+    )
+    output = build_solved_case(
+        tmp_path / "case",
+        _spec(names, numbering, lines, by_code=True, stages=4, start_month="2026-08"),
+    )
+    path = output.parent / "system" / "lines.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["lines"].append(document["lines"][0])
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    run = _compare(command, deck, output)
+
+    assert run.code == 2
+    assert run.envelope["status"] == "error"
+    assert "appears twice" in run.envelope["diagnostics"][-1]["summary"]
+
+
 # --- compare newave -----------------------------------------------------------
 
 _NEWAVE_LINES = ((1, 2), (1, 3), (1, 4), (1, 11), (3, 11), (4, 11))
@@ -610,8 +645,15 @@ def test_compare_decomp_compares_a_case_numbered_by_code(
 # --- compare decomp, sides that differ ----------------------------------------
 
 #: CAMARGOS, FUNIL-GRANDE and SOBRADINHO (on NE) beside the paired plants; the
-#: asymmetric scenario removes CAMARGOS and renames FUNIL-GRANDE.
-_DECOMP_SKEWED_HYDROS = ((1, 100.0), (4, 200.0), (169, 800.0), *_DECOMP_HYDROS)
+#: asymmetric scenario removes CAMARGOS and renames FUNIL-GRANDE. ESTRELA (260)
+#: is marked ``NW``: DECOMP does not operate it, but its result table lists it.
+_DECOMP_SKEWED_HYDROS = (
+    (1, 100.0),
+    (4, 200.0),
+    (169, 800.0),
+    (260, 70.0),
+    *_DECOMP_HYDROS,
+)
 #: ANGRA 1, CUIABA CC and T.BAHIA (on NE) beside ANGRA 2.
 _DECOMP_SKEWED_THERMALS = ((12, 30.0), (43, 40.0), *_DECOMP_THERMALS)
 _DECOMP_SKEWED_CORRIDORS = (
@@ -652,13 +694,6 @@ def decomp_asymmetric(tmp_path_factory: pytest.TempPathFactory) -> _Asymmetric:
         )
         run = _compare("decomp", deck, output, "--format", "html,parquet")
     return _Asymmetric(scenario, run)
-
-
-def _operated_hydro_total(scenario: AsymmetricScenario) -> float:
-    """The first-stage hydro sum of the case less ESTRELA (260), which the deck
-    marks ``NW``: DECOMP does not operate it, so it is compared with nothing."""
-    codes = sorted(scenario.compared.hydros)
-    return _solved_total(400.0, len(codes)) - 400.0 * (1 + codes.index(260))
 
 
 def test_compare_decomp_lists_the_entities_only_one_side_has(
@@ -730,11 +765,44 @@ def test_compare_decomp_sums_every_plant_of_each_side(
     thermal = _first_stage(_tab(run, "tab-thermal"), "Thermal Generation")
 
     assert hydro["DECOMP"] == sum(mw for _, mw in _DECOMP_SKEWED_HYDROS)
+    assert _sources(run.comparison, "hydro", "ESTRELA") == []
     assert thermal["DECOMP"] == sum(mw for _, mw in _DECOMP_SKEWED_THERMALS)
-    assert hydro["Novomodelo Mean"] == _operated_hydro_total(scenario)
+    assert hydro["Novomodelo Mean"] == _solved_total(
+        400.0, len(scenario.compared.hydros)
+    )
     assert thermal["Novomodelo Mean"] == _solved_total(
         150.0, len(scenario.compared.thermals)
     )
+
+
+@pytest.mark.parametrize(
+    ("tab", "title"),
+    [
+        ("tab-hydro", "Total Storage (hm\u00b3)"),
+        ("tab-hydro", "Hydro Generation (MW)"),
+        ("tab-hydro", "Total Turbined (m\u00b3/s)"),
+        ("tab-hydro", "Hydro Generation by Bus (MW)"),
+        ("tab-thermal", "Thermal Generation"),
+    ],
+)
+def test_compare_decomp_bands_and_means_sum_the_same_plants(
+    decomp_asymmetric: _Asymmetric, tab: str, title: str
+) -> None:
+    """The case has one scenario, so a band is its mean."""
+    _, run = decomp_asymmetric
+
+    traces, _ = _chart(_tab(run, tab), title)
+    means = {
+        t["xaxis"] if "xaxis" in t else None: t["y"][0]
+        for t in traces
+        if t["name"] == "Novomodelo Mean"
+    }
+    bands = {
+        t["xaxis"] if "xaxis" in t else None: t["y"][0] for t in traces if "fill" in t
+    }
+
+    assert bands
+    assert bands == {axis: means[axis] for axis in bands}
 
 
 @pytest.mark.parametrize(
@@ -847,4 +915,6 @@ def test_compare_decomp_draws_a_renamed_bus_from_both_sides(
     assert by_bus["DECOMP"][0] == sum(
         mw for code, mw in _DECOMP_SKEWED_HYDROS if code != lone
     )
-    assert by_bus["Novomodelo Mean"][0] == _operated_hydro_total(scenario)
+    assert by_bus["Novomodelo Mean"][0] == _solved_total(
+        400.0, len(scenario.compared.hydros)
+    )

@@ -238,8 +238,9 @@ runs may come from different novomodelo versions or from the same one.
 
 Informational: divergences never change the exit code. Exits 1 if an output
 directory is not found or lacks its hydro or bus list, and 2 if a directory
-is not a Novomodelo output, one of its files cannot be read, or it was
-written from an earlier conversion of its case.
+is not a Novomodelo output, one of its files cannot be read, it was written
+from an earlier conversion of its case, or its case numbers its entities by
+position or gives one id to two of them.
 
 **Usage**:
 

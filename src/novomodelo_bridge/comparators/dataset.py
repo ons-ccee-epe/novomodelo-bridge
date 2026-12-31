@@ -117,8 +117,8 @@ class RenderInputs:
 
     ``one_sided`` holds the values of the entities only one side has, which
     are in neither ``results`` nor the summary. ``unmatched`` holds the values
-    of paired entities that one side lacks, which only the aggregate charts
-    read.
+    that only the aggregate charts read: those of paired entities that one side
+    lacks, and those of the plants DECOMP does not operate.
 
     ``results``, ``one_sided`` and ``unmatched`` are typed under ``TYPE_CHECKING`` so this
     module stays a leaf: it never imports ``results.py`` at runtime (see the

@@ -6,12 +6,13 @@ from typing import TYPE_CHECKING
 
 from novomodelo_bridge.cli.args import CompareArgs, ResolvedCompareArgs
 from novomodelo_bridge.cli.compare import (
+    _comparison_failures,
     _resolve_compare_formats,
     _resolve_compare_settings,
     _training_costs,
     _write_html_compare_report,
 )
-from novomodelo_bridge.cli.failure import _emit_convert_json, _fail
+from novomodelo_bridge.cli.failure import _emit_convert_json
 from novomodelo_bridge.cli.verdict import build_verdict, version_dataset_summary
 from novomodelo_bridge.ui.console import print_status, render_diagnostics, spinner
 
@@ -74,8 +75,8 @@ def _run_novomodelo_comparison(
     decoupled from it. Only a failure to read the outputs does: a missing
     directory, an absent required file or a malformed entity list (1), and a
     directory that is not an output, an unreadable file, a case converted before
-    ids took the deck's codes or a run output written from an earlier conversion
-    of its case (2).
+    ids took the deck's codes, a run output written from an earlier conversion
+    of its case or a case that gives one id to two entities (2).
     """
     from novomodelo_bridge.comparators.export import MANIFEST_FILE
     from novomodelo_bridge.comparators.verdict import (
@@ -86,41 +87,27 @@ def _run_novomodelo_comparison(
     from novomodelo_bridge.comparators.version.report import build_version_report
     from novomodelo_bridge.comparators.version.results import build_version_dataset
     from novomodelo_bridge.core import diagnostics as dx
-    from novomodelo_bridge.core.errors import (
-        CaseIdentityError,
-        FieldParseError,
-        NovomodeloOutputError,
-        NovomodeloPartitionMissingError,
-        SourceFileError,
-    )
     from novomodelo_bridge.ui.compare_summary import print_results_summary_from_dataset
 
     args = _resolve_compare_settings(args)
     formats = _resolve_compare_formats("compare novomodelo", args)
 
-    with dx.collect() as sink:
-        try:
-            with spinner(
-                "Comparing results…",
-                verbose=args.verbose > 0,
-                quiet=args.quiet,
-                no_color=args.no_color,
-            ):
-                dataset = build_version_dataset(
-                    args.source_dir,
-                    args.novomodelo_output_dir,
-                    tolerance=args.tolerance,
-                    labels=labels,
-                )
-        # Not a NovomodeloOutputError: unlisted, a missing partition ends in a traceback.
-        except (
-            NovomodeloOutputError,
-            NovomodeloPartitionMissingError,
-            CaseIdentityError,
-        ) as exc:
-            _fail("compare novomodelo", args, exc, 2, found_before=sink)
-        except (SourceFileError, FieldParseError) as exc:
-            _fail("compare novomodelo", args, exc, 1, found_before=sink)
+    with (
+        dx.collect() as sink,
+        _comparison_failures("compare novomodelo", args, sink),
+    ):
+        with spinner(
+            "Comparing results…",
+            verbose=args.verbose > 0,
+            quiet=args.quiet,
+            no_color=args.no_color,
+        ):
+            dataset = build_version_dataset(
+                args.source_dir,
+                args.novomodelo_output_dir,
+                tolerance=args.tolerance,
+                labels=labels,
+            )
         report_html = build_version_report(dataset) if "html" in formats else None
     diagnostics = dx.finalize_diagnostics(sink)
 

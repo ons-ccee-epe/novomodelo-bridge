@@ -40,7 +40,8 @@ def constraints_comparison_chart(
         Constraint dicts loaded from ``generic_constraints.json``.
     lhs_newave, lhs_novomodelo:
         DataFrames with columns ``constraint_id``, ``stage_id``,
-        ``lhs_value``.
+        ``lhs_value``. A constraint whose ``lhs_newave`` rows set
+        ``omits_terms`` is titled as a partial reference sum.
     bound_by_constraint:
         Output of
         :func:`novomodelo_bridge.comparators.constraints.per_stage_bounds`
@@ -59,11 +60,14 @@ def constraints_comparison_chart(
     # Index by id for fast lookup.
     nw_by_cid: dict[int, dict[int, float]] = {}
     cb_by_cid: dict[int, dict[int, float]] = {}
+    partial: set[int] = set()
     if not lhs_newave.is_empty():
         for r in lhs_newave.iter_rows(named=True):
             nw_by_cid.setdefault(int(r["constraint_id"]), {})[int(r["stage_id"])] = (
                 float(r["lhs_value"])
             )
+            if r.get("omits_terms"):
+                partial.add(int(r["constraint_id"]))
     if not lhs_novomodelo.is_empty():
         for r in lhs_novomodelo.iter_rows(named=True):
             cb_by_cid.setdefault(int(r["constraint_id"]), {})[int(r["stage_id"])] = (
@@ -114,9 +118,10 @@ def constraints_comparison_chart(
             "title": "Stage" if row_i == nrows - 1 else "",
             "anchor": ya,
         }
+        note = f"; partial {reference_label} sum" if cid in partial else ""
         layout[ya_key] = {
             "domain": panel.y_domain,
-            "title": f"{name} ({shape})",
+            "title": f"{name} ({shape}{note})",
             "anchor": xa,
         }
 

@@ -483,6 +483,13 @@ per-subsystem sums do count every plant of each side. A renumbered subsystem,
 one whose name the two sides give to different codes, gets no panel of its own:
 only the table and the warning show it.
 
+The Constraints tab sets each generic constraint of the case against its value
+in NEWAVE's results, which adds the terms on the plants and lines the deck has.
+A constraint that also has a term on one only the case has is titled `partial
+NEWAVE sum`: Novomodelo's line holds that term and NEWAVE's does not, so the
+two are not comparable. A stage where NEWAVE has no value for a term of the
+deck has no NEWAVE point.
+
 The `plants-not-converted` note lists the deck plants that the conversion does
 not carry to the case although they run in NEWAVE or share a gauge station with
 a plant that does, each with its reason: fictitious plants, the plants left out
@@ -505,6 +512,9 @@ one-sided. It does refuse two cases, both with exit 2:
   novomodelo on the case again. Without `system/hydros.json` beside the output
   there is nothing to check against, so the comparison takes the ids the run
   wrote and lists the extra ones as one-sided.
+
+A case whose `system/lines.json` gives one id to two lines cannot be compared
+either, and ends with exit 2.
 
 With `--json`, the document has `schema_version` 3.
 

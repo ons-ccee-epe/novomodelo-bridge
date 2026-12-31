@@ -35,6 +35,10 @@ links are cobre-bridge's.
   every plant of each side, so results change.
 - **`compare decomp` compares the GNL thermal plants of `dadgnl`**, so results
   change.
+- **`compare newave` compares each line by NEWAVE's net flow**, the flow one way
+  less the flow the other, so line results change.
+- **`compare decomp` warns about DECOMP results it leaves out** because the deck
+  does not declare their plant, bus or interchange.
 
 #### All commands
 

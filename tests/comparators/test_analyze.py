@@ -620,7 +620,7 @@ def test_aggregate_percentile_band_none_returns_empty() -> None:
     assert aggregate_percentile_band(empty, "storage_final_hm3", [1]) == ([], [])
 
 
-def test_aggregate_percentile_band_missing_stage_defaults_to_zero() -> None:
+def test_a_stage_without_percentiles_has_no_band_value() -> None:
     pct = pl.DataFrame(
         {
             "entity_id": [0],
@@ -629,10 +629,9 @@ def test_aggregate_percentile_band_missing_stage_defaults_to_zero() -> None:
             "v_p90": [20.0],
         }
     )
-    # stage 3 is absent from the frame -> 0.0, not a KeyError.
     p10, p90 = aggregate_percentile_band(pct, "v", [1, 3])
-    assert p10 == [10.0, 0.0]
-    assert p90 == [20.0, 0.0]
+    assert p10 == [10.0, None]
+    assert p90 == [20.0, None]
 
 
 def test_aggregate_percentile_band_sums_every_entity() -> None:
@@ -1825,6 +1824,33 @@ def test_productivity_scatter_errors_empty_input_returns_zero_zero() -> None:
 # ---------------------------------------------------------------------------
 # fpha_metric_summary (charts.fpha.fpha_metrics_table)
 # ---------------------------------------------------------------------------
+
+
+def test_fpha_metric_summary_orders_tied_plants_by_id() -> None:
+    ids = list(range(60, 0, -1))
+    zeros = [0.0] * len(ids)
+    metrics = pl.DataFrame(
+        {
+            "novomodelo_id": ids,
+            "plant_name": [str(i) for i in ids],
+            "stage": [0] * len(ids),
+            "n_planes_newave": [1] * len(ids),
+            "n_planes_novomodelo": [1] * len(ids),
+            "n_v": [1] * len(ids),
+            "nmae": [0.5 if i == 30 else None if i % 2 else 0.1 for i in ids],
+            "bias": zeros,
+            "max_abs_dev": zeros,
+            "gh_max_ratio": zeros,
+        }
+    )
+
+    agg = fpha_metric_summary(metrics)
+
+    assert agg["novomodelo_id"].to_list() == [
+        30,
+        *(i for i in range(1, 61) if i % 2 == 0 and i != 30),
+        *(i for i in range(1, 61) if i % 2),
+    ]
 
 
 def test_fpha_metric_summary_aggregates_per_plant_and_sorts_worst_first() -> None:

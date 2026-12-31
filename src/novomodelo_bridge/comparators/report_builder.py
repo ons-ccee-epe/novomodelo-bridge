@@ -54,6 +54,7 @@ from novomodelo_bridge.comparators.charts._shared import (
     _build_interactive_detail_html,
     _enrich_with_percentiles,
     _plant_gap_table,
+    band_polygon,
     mark_transition,
     one_sided_plant_table,
 )
@@ -283,19 +284,18 @@ def build_energy_balance_tab(
 
             # Novomodelo P10-P90 band.
             if has_novomodelo and bus_pct:
-                p10 = [
-                    float(bus_pct.get(s, {}).get(p10_col, 0) or 0) for s in all_stages
-                ]
-                p90 = [
-                    float(bus_pct.get(s, {}).get(p90_col, 0) or 0) for s in all_stages
-                ]
-                p50 = [
-                    float(bus_pct.get(s, {}).get(p50_col, 0) or 0) for s in all_stages
-                ]
+                # A null in a row is a bus without that kind of plant, so zero;
+                # a stage without a row has no data.
+                p10, p50, p90 = (
+                    [
+                        float(bus_pct[s].get(column) or 0) if s in bus_pct else None
+                        for s in all_stages
+                    ]
+                    for column in (p10_col, p50_col, p90_col)
+                )
                 traces.append(
                     {
-                        "x": all_stages + all_stages[::-1],
-                        "y": p90 + p10[::-1],
+                        **band_polygon(all_stages, p10, p90),
                         "fill": "toself",
                         "fillcolor": _BAND_FILL,
                         "line": {"color": _BAND_LINE},
@@ -325,7 +325,7 @@ def build_energy_balance_tab(
 
             # The source model mean line.
             if has_newave and nw_data:
-                nw_y = [nw_data.get(s, 0) for s in all_stages]
+                nw_y = [nw_data.get(s) for s in all_stages]
                 traces.append(
                     {
                         "x": all_stages,

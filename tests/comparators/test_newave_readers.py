@@ -84,6 +84,17 @@ class TestMediasHydro:
 
         assert df.sort("stage")["value"].to_list() == [120.5, 121.0]
 
+    def test_a_value_printed_as_nan_has_no_row(self, tmp_path: Path) -> None:
+        (tmp_path / "MEDIAS-USIH.CSV").write_text(
+            "USIH_ext,     VAR,       9,      10,\n"
+            "       1,  GHIDUH,     NaN,   121.0,\n",
+            encoding="utf-8",
+        )
+
+        df = read_medias_hydro(tmp_path)
+
+        assert df.select("stage", "value").rows() == [(10, 121.0)]
+
     def test_a_value_printed_as_a_dash_has_no_row(self, tmp_path: Path) -> None:
         (tmp_path / "MEDIAS-USIH.CSV").write_text(
             "USIH_ext,     VAR,       9,      10,\n"

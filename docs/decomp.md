@@ -1024,8 +1024,9 @@ sides name differently is still one plant, shown under the deck's name, and the
 obstacle either. An interchange pairs with the line of `system/lines.json`
 between the same two paired buses, in either direction, and several lines
 between the same two pair by line id. Plants marked `NW` are compared with
-nothing, since DECOMP does not operate them; the case's system stored energy and
-natural inflow energy still count them.
+nothing, since DECOMP does not operate them, and have no panel or table row of
+their own. The SIN and per-bus sums count them on each side that gives them a
+value, and so do the case's system stored energy and natural inflow energy.
 
 The two sides do not need the same entities. A hydro plant, thermal plant,
 subsystem or line that only the deck or only the case has is drawn alone, with
@@ -1066,6 +1067,9 @@ one-sided. It does refuse two cases, both with exit 2:
   novomodelo on the case again. Without `system/hydros.json` beside the output
   there is nothing to check against, so the comparison takes the ids the run
   wrote and lists the extra ones as one-sided.
+
+A case whose `system/lines.json` gives one id to two lines cannot be compared
+either, and ends with exit 2.
 
 With `--json`, the document has `schema_version` 3, and `unmapped` in its
 summary lists, in ascending order, the deck codes of the plants that

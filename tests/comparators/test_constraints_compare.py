@@ -430,6 +430,24 @@ class TestEvaluateLhsNewave:
         assert rows[(_NON_VMINOP_ID, 0)] == 100.0
         assert rows[(_NON_VMINOP_ID, 1)] == 102.0
 
+    @pytest.mark.parametrize(("deck", "omits"), [((10,), True), ((10, 20), False)])
+    def test_a_sum_that_leaves_a_term_out_is_marked(
+        self, tmp_path: Path, deck: tuple[int, ...], omits: bool
+    ) -> None:
+        resolved = read_novomodelo_resolved_generic_constraints(*_write_case(tmp_path))
+
+        lhs = evaluate_lhs_newave(
+            resolved,
+            read_medias_hydro(_NEWAVE_DIR),
+            _EMPTY_LINE_MEANS,
+            _hydros(deck=deck),
+            _NO_LINES,
+            1,
+        )
+
+        summed = lhs.filter(pl.col("constraint_id") == _NON_VMINOP_ID)
+        assert summed["omits_terms"].to_list() == [omits, omits]
+
     def test_a_deck_hydro_without_a_value_leaves_the_stage_out(
         self, tmp_path: Path
     ) -> None:
@@ -487,7 +505,7 @@ class TestEvaluateLhsNewave:
             1,
         )
 
-        assert lhs.rows() == [(0, 0, -200.0)]
+        assert lhs.rows() == [(0, 0, -200.0, True)]
 
     def test_degrades_to_empty_frame_without_echo(self, tmp_path: Path) -> None:
         shutil.copytree(_NOVOMODELO_INPUT_DIR / "constraints", tmp_path / "constraints")

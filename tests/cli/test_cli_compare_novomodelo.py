@@ -37,13 +37,13 @@ from novomodelo_bridge.core.errors import (
     FieldParseError,
     NovomodeloOutputError,
     NovomodeloPartitionMissingError,
-    OutputWriteError,
     SourceFileError,
     StaleRunOutputError,
 )
 from novomodelo_bridge.novomodelo.case_io import CONVERSION_MANIFEST_FILE
 from novomodelo_bridge.novomodelo.readers import NovomodeloReadError
 from tests.cli.conftest import _run_cli_subprocess
+from tests.conftest import plotly_payloads
 from tests.novomodelo_output_builders import (
     SolvedCaseSpec,
     build_solved_case,
@@ -153,6 +153,8 @@ _FAILURES = [
         2,
         id="numbered-by-position",
     ),
+    pytest.param(ValueError("line code 0 appears twice"), 2, id="value-error"),
+    pytest.param(BridgeError("refused"), 1, id="bridge-error"),
 ]
 
 
@@ -275,22 +277,13 @@ class TestFailureMapping:
         assert captured.out == ""
         assert "Comparison failed" in captured.err
 
-    @pytest.mark.parametrize(
-        "error",
-        [
-            ValueError("invariant"),
-            TypeError("invariant"),
-            BridgeError("unmapped"),
-            OutputWriteError("unmapped"),
-        ],
-        ids=["value-error", "type-error", "bridge-error", "output-write-error"],
-    )
     def test_an_exception_outside_the_mapping_propagates(
-        self, error: Exception, unbuilt: _Pair, monkeypatch: pytest.MonkeyPatch
+        self, unbuilt: _Pair, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        error = TypeError("invariant")
         monkeypatch.setattr(_BUILDER, _fails_with(error))
 
-        with pytest.raises(Exception) as raised:
+        with pytest.raises(TypeError) as raised:
             _run_novomodelo_comparison(_args(unbuilt, json_output=True))
 
         assert raised.value is error
@@ -539,6 +532,18 @@ def _with_malformed_buses(case_dir: Path, spec: SolvedCaseSpec) -> Path:
     return output
 
 
+def _with_repeated_id(name: str) -> Callable[[Path, SolvedCaseSpec], Path]:
+    def build(case_dir: Path, spec: SolvedCaseSpec) -> Path:
+        output = build_solved_case(case_dir, spec)
+        path = case_dir / "system" / f"{name}.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document[name].append(document[name][0])
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return output
+
+    return build
+
+
 def _with_corrupt_costs(case_dir: Path, spec: SolvedCaseSpec) -> Path:
     output = build_solved_case(case_dir, spec)
     corrupt_file(output, "simulation/costs")
@@ -576,6 +581,16 @@ _EXIT_ORDER = [
     _case("bad-buses-candidate", _valid, _with_malformed_buses, 1, _MALFORMED),
     _case("corrupt-costs-baseline", _with_corrupt_costs, _valid, 2, _UNREADABLE),
     _case("corrupt-costs-candidate", _valid, _with_corrupt_costs, 2, _UNREADABLE),
+    *(
+        _case(
+            f"repeated-{name}-id",
+            _valid,
+            _with_repeated_id(name),
+            2,
+            "unexpected-error",
+        )
+        for name in ("hydros", "thermals", "buses", "lines")
+    ),
     _case("order-floor-before-names", _empty, _without_hydros, 2, _UNREADABLE),
     _case("order-baseline-first", _without_hydros, _empty, 1, _MISSING_FILE),
     _case("order-dirs-before-reads", _with_corrupt_costs, _missing, 1, _MISSING_FILE),
@@ -1017,6 +1032,79 @@ class TestPlantsPairedByCode:
         for name in names:
             assert name in table
             assert f">{name} (" in mixed_plants.report
+
+
+@pytest.fixture(scope="module")
+def mixed_buses(tmp_path_factory: pytest.TempPathFactory) -> _Mixed:
+    """NORTE renumbered from 3 to 7, and NORDESTE in the candidate only."""
+    root = tmp_path_factory.mktemp("mixed_buses")
+    baseline = build_solved_case(
+        root / "baseline",
+        replace(_BASELINE_SPEC, buses=("SUDESTE", "SUL", "NORTE")),
+    )
+    candidate = build_solved_case(
+        root / "candidate",
+        replace(
+            _CANDIDATE_SPEC,
+            buses=("SUDESTE", "SUL", "NORDESTE", "NORTE"),
+            bus_ids=(1, 2, 4, 7),
+        ),
+    )
+    out = root / "artifacts"
+    returned, document = _invoke(
+        baseline, candidate, "--out-dir", out, "--format", "all"
+    )
+    return _Mixed(
+        returned,
+        document,
+        pl.read_parquet(out / "comparison.parquet"),
+        (out / "report.html").read_text(encoding="utf-8"),
+    )
+
+
+class TestBusesPairedByCode:
+    def test_a_renumbered_bus_is_two_one_sided_buses(self, mixed_buses: _Mixed) -> None:
+        summary = mixed_buses.document["summary"]
+
+        assert mixed_buses.returned == 0
+        assert summary["only_in_baseline"]["bus"] == ["NORTE"]
+        assert summary["only_in_candidate"]["bus"] == ["NORDESTE", "NORTE"]
+        assert _table_rows_of(mixed_buses.document, "entity-one-sided") == [
+            [3, "NORTE", "bus", "baseline"],
+            [4, "NORDESTE", "bus", "candidate"],
+            [7, "NORTE", "bus", "candidate"],
+        ]
+
+    def test_the_exported_rows_hold_each_one_sided_bus_under_its_side(
+        self, mixed_buses: _Mixed
+    ) -> None:
+        sources = dict(
+            mixed_buses.tidy.filter(
+                (pl.col("entity_type") == "bus")
+                & pl.col("entity_id").is_in([3, 4, 7])
+                & pl.col("source").is_in(["newave", "novomodelo"])
+            )
+            .group_by("entity_id")
+            .agg(pl.col("source").unique().sort())
+            .iter_rows()
+        )
+
+        assert sources == {3: ["newave"], 4: ["novomodelo"], 7: ["novomodelo"]}
+
+    def test_a_lone_bus_gets_a_panel_and_a_renumbered_one_does_not(
+        self, mixed_buses: _Mixed
+    ) -> None:
+        (panels,) = [
+            [
+                axis["title"]["text"]
+                for key, axis in layout.items()
+                if key.startswith("yaxis")
+            ]
+            for _, layout in plotly_payloads(mixed_buses.report)
+            if layout.get("title", {}).get("text") == "Spot Price by Bus"
+        ]
+
+        assert panels == ["SUDESTE", "SUL", "NORDESTE (only in Novomodelo 0.21.0)"]
 
 
 class TestSameOutput:

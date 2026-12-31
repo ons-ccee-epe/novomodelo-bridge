@@ -419,8 +419,9 @@ def build_results_dataset(
         one_sided: The values of the entities only one side has. They reach the
             tidy frame and ``render``; the summary and ``metadata`` are computed
             from *results* alone.
-        unmatched: The values of paired entities that one side lacks. They reach
-            ``render`` alone, where the aggregate charts add them to their side.
+        unmatched: The values of paired entities that one side lacks, and of
+            the plants DECOMP does not operate. They reach ``render`` alone,
+            where the aggregate charts add them to their side.
 
     Returns:
         A validated :class:`ComparisonDataset` whose ``metadata`` holds
@@ -548,15 +549,14 @@ def aggregate_percentile_band(
     pct_df: pl.DataFrame | None,
     variable: str,
     stages: list[int],
-) -> tuple[list[float], list[float]]:
+) -> tuple[list[float | None], list[float | None]]:
     """Sum ``{variable}_p10``/``{variable}_p90`` per stage into aligned lists.
 
     Pure numeric core of ``charts._aggregate_percentile_traces``: it produces the
     two per-stage envelope lists (p10, p90) the chart draws as a band, but emits
     no traces. Percentiles are summed across every entity of the frame per
-    ``stage_id``, then read back aligned to the explicit ``stages`` axis with the
-    default-to-zero semantics (a stage absent from the aggregate yields
-    ``0.0``, never a ``KeyError``).
+    ``stage_id``, then read back aligned to the explicit ``stages`` axis. A
+    stage the frame has no row for yields ``None``, not zero.
 
     Args:
         pct_df: A per-entity percentile frame with ``entity_id``, ``stage_id``
@@ -565,7 +565,7 @@ def aggregate_percentile_band(
         stages: The explicit, caller-sorted stage axis the lists align to.
 
     Returns:
-        A ``(p10, p90)`` tuple of per-stage float lists, each ``len(stages)``
+        A ``(p10, p90)`` tuple of per-stage lists, each ``len(stages)``
         long. Returns ``([], [])`` when ``pct_df`` is ``None``/empty or either
         ``{variable}_p10``/``{variable}_p90`` column is absent.
     """
@@ -578,10 +578,12 @@ def aggregate_percentile_band(
         return [], []
 
     agg = pct_df.group_by("stage_id").agg(pl.col(p10_col).sum(), pl.col(p90_col).sum())
-    lookup = {int(r["stage_id"]): r for r in agg.iter_rows(named=True)}
+    lookup = {
+        int(r["stage_id"]): (float(r[p10_col]), float(r[p90_col]))
+        for r in agg.iter_rows(named=True)
+    }
 
-    p10 = [float(lookup.get(s, {}).get(p10_col, 0)) for s in stages]
-    p90 = [float(lookup.get(s, {}).get(p90_col, 0)) for s in stages]
+    p10, p90 = ([lookup[s][q] if s in lookup else None for s in stages] for q in (0, 1))
     return p10, p90
 
 
@@ -841,8 +843,9 @@ def per_bus_sums_from_results(
             its own side at ``SideValue.bus``, not at a ``hydro_meta`` bus,
             which only the compared side has; one with no bus is left out. The
             values of the buses only one side has tell which get no entry.
-        unmatched: The values of paired plants that one side lacks. Each adds
-            to its side at the plant's ``hydro_meta`` bus, as the pair's rows.
+        unmatched: The values of paired plants that one side lacks, and of the
+            plants DECOMP does not operate. Each adds to its side at the plant's
+            ``hydro_meta`` bus, as the pair's rows.
 
     Returns:
         A dict keyed by upper-cased ``bus_name``; each value is a dict with

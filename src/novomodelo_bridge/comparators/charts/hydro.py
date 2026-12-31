@@ -13,6 +13,7 @@ from novomodelo_bridge.comparators.charts._shared import (
     _BAND_LINE,
     _REAL_SUBMARKET_ORDER,
     _aggregate_percentile_traces,
+    band_polygon,
     mark_transition,
     show_each_legend_group_once,
     side_line,
@@ -92,7 +93,7 @@ def novomodelo_aggregate_chart(
         traces.append(
             {
                 "x": stages,
-                "y": [nw_by_stage.get(s, 0) for s in stages],
+                "y": [nw_by_stage.get(s) for s in stages],
                 "name": f"{reference_label} {names.system_total}",
                 "type": "scatter",
                 "mode": "lines",
@@ -102,7 +103,7 @@ def novomodelo_aggregate_chart(
     traces.append(
         {
             "x": stages,
-            "y": [novomodelo_by_stage.get(s, 0) for s in stages],
+            "y": [novomodelo_by_stage.get(s) for s in stages],
             "name": f"{names.candidate} Mean",
             "type": "scatter",
             "mode": "lines",
@@ -211,12 +212,11 @@ def hydro_per_bus_chart(
 
         bus_pct = per_bus_pct.get(bus_name, {})
         if bus_pct:
-            p10 = [bus_pct.get(s, (0.0, 0.0))[0] for s in stages]
-            p90 = [bus_pct.get(s, (0.0, 0.0))[1] for s in stages]
+            p10 = [bus_pct.get(s, (None, None))[0] for s in stages]
+            p90 = [bus_pct.get(s, (None, None))[1] for s in stages]
             traces.append(
                 {
-                    "x": stages + stages[::-1],
-                    "y": p90 + p10[::-1],
+                    **band_polygon(stages, p10, p90),
                     "fill": "toself",
                     "fillcolor": _BAND_FILL,
                     "line": {"color": _BAND_LINE},
@@ -334,7 +334,7 @@ def hydro_slack_aggregate_chart(
         traces.append(
             {
                 "x": stages,
-                "y": [nw_by_stage.get(s, 0) for s in stages],
+                "y": [nw_by_stage.get(s) for s in stages],
                 "name": reference_label,
                 "type": "scatter",
                 "mode": "lines",
@@ -344,7 +344,7 @@ def hydro_slack_aggregate_chart(
     traces.append(
         {
             "x": stages,
-            "y": [novomodelo_by_stage.get(s, 0) for s in stages],
+            "y": [novomodelo_by_stage.get(s) for s in stages],
             "name": f"{names.candidate} Mean",
             "type": "scatter",
             "mode": "lines",
@@ -456,12 +456,11 @@ def hydro_slack_per_bus_chart(
 
         bus_pct = per_bus_pct.get(bus_name, {})
         if bus_pct:
-            p10 = [bus_pct.get(s, (0.0, 0.0))[0] for s in stages]
-            p90 = [bus_pct.get(s, (0.0, 0.0))[1] for s in stages]
+            p10 = [bus_pct.get(s, (None, None))[0] for s in stages]
+            p90 = [bus_pct.get(s, (None, None))[1] for s in stages]
             traces.append(
                 {
-                    "x": stages + stages[::-1],
-                    "y": p90 + p10[::-1],
+                    **band_polygon(stages, p10, p90),
                     "fill": "toself",
                     "fillcolor": _BAND_FILL,
                     "line": {"color": _BAND_LINE},

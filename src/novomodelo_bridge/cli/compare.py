@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from novomodelo_bridge.cli.args import CompareArgs, ResolvedCompareArgs, _parse_formats
@@ -18,6 +19,7 @@ from novomodelo_bridge.core.provenance import hash_input_files
 from novomodelo_bridge.ui.console import print_status, render_diagnostics, spinner
 
 if TYPE_CHECKING:
+    from collections.abc import Generator, Sequence
     from pathlib import Path
 
     from novomodelo_bridge.cli.conversion_manifest import RecordedHorizon
@@ -224,6 +226,36 @@ def _load_compare_context(
     return case
 
 
+@contextmanager
+def _comparison_failures(
+    command: str, args: CompareArgs, found_before: Sequence[Diagnostic]
+) -> Generator[None]:
+    """Turn what stops a comparison into its failure verdict: exit 2 for an
+    output or a case that cannot be compared, any ``ValueError`` included, and
+    exit 1 for what else the bridge refuses."""
+    from novomodelo_bridge.core.errors import (
+        BridgeError,
+        CaseIdentityError,
+        NovomodeloOutputError,
+        NovomodeloPartitionMissingError,
+    )
+
+    try:
+        yield
+    # CaseIdentityError is a ValueError and a BridgeError too, and a missing
+    # partition is no NovomodeloOutputError: the order decides the exit code.
+    except (
+        CaseIdentityError,
+        NovomodeloOutputError,
+        NovomodeloPartitionMissingError,
+    ) as exc:
+        _fail(command, args, exc, 2, found_before=found_before)
+    except BridgeError as exc:
+        _fail(command, args, exc, 1, found_before=found_before)
+    except (FileNotFoundError, ValueError) as exc:
+        _fail(command, args, exc, 2, found_before=found_before)
+
+
 def _resolve_compare_formats(command: str, args: CompareArgs) -> set[str]:
     """Parse ``--format`` before the comparison runs; a bad token exits 2."""
     try:
@@ -400,8 +432,9 @@ def _run_newave_comparison(args: CompareArgs) -> None:
     divergence report), so a divergence never changes the exit code (0). Only a
     failure to compare does, routed through :func:`_fail`: a source case that is
     missing or refused (1), and a case converted before ids took the deck's
-    codes, a run output written from an earlier conversion of the case or an
-    unreadable Novomodelo output (2).
+    codes, a run output written from an earlier conversion of the case, an
+    unreadable Novomodelo output or a case the comparison cannot take, such as
+    one that repeats a line id (2).
     """
     args = _resolve_compare_settings(args)
 
@@ -421,12 +454,7 @@ def _run_newave_comparison(args: CompareArgs) -> None:
         compare_status,
     )
     from novomodelo_bridge.core import diagnostics as dx
-    from novomodelo_bridge.core.errors import (
-        CaseIdentityError,
-        NovomodeloPartitionMissingError,
-    )
     from novomodelo_bridge.novomodelo.readers import (
-        NovomodeloReadError,
         refuse_case_numbered_by_position,
         refuse_stale_run_output,
     )
@@ -437,18 +465,14 @@ def _run_newave_comparison(args: CompareArgs) -> None:
     tolerance: float = args.tolerance
     formats = _resolve_compare_formats("compare newave", args)
 
-    # NovomodeloPartitionMissingError (the run did not write a partition this
-    # compare needs) is not a NovomodeloOutputError, unlike NovomodeloReadError (a
-    # malformed output file): both must stay in the ``except``, or the dropped
-    # one crashes with a bare traceback instead of exit 2.
     with dx.collect() as compare_diagnostics:
         case = _load_compare_context(
             newave_dir, novomodelo_output_dir, command="compare newave", args=args
         )
-        left_out = plants_not_converted(plants_left_out(case), "NEWAVE")
-        if left_out is not None:
-            dx.emit(left_out, logger=_LOG)
-        try:
+        with _comparison_failures("compare newave", args, compare_diagnostics):
+            left_out = plants_not_converted(plants_left_out(case), "NEWAVE")
+            if left_out is not None:
+                dx.emit(left_out, logger=_LOG)
             refuse_case_numbered_by_position(
                 novomodelo_output_dir, output="the novomodelo run output"
             )
@@ -474,15 +498,9 @@ def _run_newave_comparison(args: CompareArgs) -> None:
                     novomodelo_output_dir=novomodelo_output_dir,
                     tolerance=tolerance,
                 )
-        except (
-            CaseIdentityError,
-            NovomodeloReadError,
-            NovomodeloPartitionMissingError,
-        ) as exc:
-            _fail("compare newave", args, exc, 2, found_before=compare_diagnostics)
-        report_html = _build_html_compare_report(
-            dataset, formats, reference_label="NEWAVE"
-        )
+            report_html = _build_html_compare_report(
+                dataset, formats, reference_label="NEWAVE"
+            )
     compare_diagnostics = dx.finalize_diagnostics(compare_diagnostics)
 
     verdict = build_compare_verdict(dataset)
@@ -549,10 +567,10 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
     code (0) -- the command describes them rather than judging them. These
     failures stop it: a source deck that is missing, refused, or left no
     results by its run (exit 1), and a case converted before ids took the
-    deck's codes, a run output written from an earlier conversion of the case or
-    an unreadable *existing* output file (exit 2) -- reporting a match on data
-    we could not read would be worse than stopping. The deck and the case pair
-    by code, as in ``compare newave``.
+    deck's codes, a run output written from an earlier conversion of the case,
+    an unreadable *existing* output file or a case the comparison cannot take
+    (exit 2) -- reporting a match on data we could not read would be worse than
+    stopping. The deck and the case pair by code, as in ``compare newave``.
     """
     from novomodelo_bridge.comparators.alignment_findings import (
         one_sided_entities,
@@ -571,16 +589,9 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
         compare_status,
     )
     from novomodelo_bridge.core import diagnostics as dx
-    from novomodelo_bridge.core.errors import (
-        BridgeError,
-        CaseIdentityError,
-        NovomodeloOutputError,
-        NovomodeloPartitionMissingError,
-        SourceRunIncompleteError,
-    )
+    from novomodelo_bridge.core.errors import SourceRunIncompleteError
     from novomodelo_bridge.decomp.case import DecompCase
     from novomodelo_bridge.novomodelo.readers import (
-        NovomodeloReadError,
         refuse_case_numbered_by_position,
         refuse_stale_run_output,
     )
@@ -597,47 +608,38 @@ def _run_decomp_comparison(args: CompareArgs) -> None:
     except (FileNotFoundError, SourceRunIncompleteError) as exc:
         _fail("compare decomp", args, exc, 1)
 
-    with dx.collect() as compare_diagnostics:
-        try:
-            left_out = plants_not_converted(plants_left_out(decomp_case), "DECOMP")
-            if left_out is not None:
-                dx.emit(left_out, logger=_LOG)
-            refuse_case_numbered_by_position(
-                args.novomodelo_output_dir, output="the novomodelo run output"
+    with (
+        dx.collect() as compare_diagnostics,
+        _comparison_failures("compare decomp", args, compare_diagnostics),
+    ):
+        left_out = plants_not_converted(plants_left_out(decomp_case), "DECOMP")
+        if left_out is not None:
+            dx.emit(left_out, logger=_LOG)
+        refuse_case_numbered_by_position(
+            args.novomodelo_output_dir, output="the novomodelo run output"
+        )
+        refuse_stale_run_output(args.novomodelo_output_dir)
+        aligned = align_case_entities(decomp_case, args.novomodelo_output_dir)
+        entities = [aligned.hydros, aligned.thermals, aligned.buses]
+        sides = ("DECOMP", "Novomodelo")
+        for finding in (
+            one_sided_entities(entities, sides, aligned.lines),
+            renamed_entities(entities, sides),
+        ):
+            if finding is not None:
+                dx.emit(finding, logger=_LOG)
+        with spinner(
+            "Comparing results…",
+            verbose=args.verbose > 0,
+            quiet=args.quiet,
+            no_color=args.no_color,
+        ):
+            dataset = build_decomp_dataset(
+                args.source_dir,
+                args.novomodelo_output_dir,
+                tolerance=args.tolerance,
+                alignment=aligned,
             )
-            refuse_stale_run_output(args.novomodelo_output_dir)
-            aligned = align_case_entities(decomp_case, args.novomodelo_output_dir)
-            entities = [aligned.hydros, aligned.thermals, aligned.buses]
-            sides = ("DECOMP", "Novomodelo")
-            for finding in (
-                one_sided_entities(entities, sides, aligned.lines),
-                renamed_entities(entities, sides),
-            ):
-                if finding is not None:
-                    dx.emit(finding, logger=_LOG)
-            with spinner(
-                "Comparing results…",
-                verbose=args.verbose > 0,
-                quiet=args.quiet,
-                no_color=args.no_color,
-            ):
-                dataset = build_decomp_dataset(
-                    args.source_dir,
-                    args.novomodelo_output_dir,
-                    tolerance=args.tolerance,
-                    alignment=aligned,
-                )
-        except (
-            CaseIdentityError,
-            NovomodeloReadError,
-            NovomodeloOutputError,
-            NovomodeloPartitionMissingError,
-        ) as exc:
-            _fail("compare decomp", args, exc, 2, found_before=compare_diagnostics)
-        except BridgeError as exc:
-            _fail("compare decomp", args, exc, 1, found_before=compare_diagnostics)
-        except (FileNotFoundError, ValueError) as exc:
-            _fail("compare decomp", args, exc, 2, found_before=compare_diagnostics)
         report_html = _build_html_compare_report(
             dataset, formats, reference_label="DECOMP"
         )

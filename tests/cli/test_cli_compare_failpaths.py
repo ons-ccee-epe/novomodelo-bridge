@@ -439,6 +439,43 @@ def _fail_if_thermals_or_buses_are_read(monkeypatch: pytest.MonkeyPatch) -> None
         monkeypatch.setattr(f"novomodelo_bridge.novomodelo.readers.{reader}", read)
 
 
+@pytest.mark.parametrize(
+    ("command", "target"),
+    [
+        ("newave", "comparators.newave.results.compare_results"),
+        ("decomp", "comparators.decomp.results.build_decomp_dataset"),
+    ],
+)
+def test_a_value_error_while_comparing_is_an_error_envelope(
+    command: str,
+    target: str,
+    decomp_mini_run: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> object:
+        raise ValueError("thermal code 5 appears twice on the compared side")
+
+    monkeypatch.setattr(f"novomodelo_bridge.{target}", fail)
+    if command == "newave":
+        _patch_compare_context(monkeypatch)
+        source = finished_run(tmp_path / "nw", "newave")
+    else:
+        _patch_decomp_alignment(monkeypatch)
+        source = decomp_mini_run
+
+    code, stdout, stderr = _invoke_main(
+        ["compare", command, str(source), str(tmp_path), "--json"], monkeypatch
+    )
+
+    assert code == 2
+    document = json.loads(stdout)
+    assert document["command"] == f"compare {command}"
+    assert document["status"] == "error"
+    assert "appears twice" in document["diagnostics"][-1]["summary"]
+    assert stderr == ""
+
+
 class TestCompareDecompReadError:
     """``compare decomp``'s read-error ``except`` -> ``_fail(..., 2)``."""
 

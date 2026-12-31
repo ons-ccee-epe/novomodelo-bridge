@@ -1441,6 +1441,35 @@ class TestSideOnlyValues:
         ]
 
 
+@pytest.mark.parametrize("side", [REFERENCE, COMPARED])
+def test_a_nan_on_one_side_of_a_pair_leaves_the_other_value_unmatched_once(
+    side: str,
+) -> None:
+    fixture = _aligned_fixture()
+    frame, column = (
+        ("source_hydro", "geracao_MW")
+        if side == REFERENCE
+        else ("novomodelo_hydro", "generation_mw")
+    )
+    with_nan = getattr(fixture, frame).with_columns(
+        pl.when(pl.col("entity_id") == 10)
+        .then(float("nan"))
+        .otherwise(pl.col(column))
+        .alias(column)
+    )
+
+    results, _, unmatched = _aligned_result_comparisons(
+        dataclasses.replace(fixture, **{frame: with_nan})
+    )
+
+    assert [r.newave_code for r in results if r.variable == "generation_mw"] == [20, 5]
+    assert [
+        (v.entity_id, v.side)
+        for v in unmatched
+        if (v.entity_type, v.variable) == ("hydro", "generation_mw")
+    ] == [(10, COMPARED if side == REFERENCE else REFERENCE)]
+
+
 class TestGnlThermalGeneration:
     def test_plants_the_thermal_table_lacks_come_from_the_gnl_table(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
