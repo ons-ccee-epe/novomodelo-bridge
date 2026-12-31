@@ -1014,27 +1014,62 @@ DECOMP writes the operation tables only when its run finishes. When
 reports, exits 1 with the `source-run-incomplete` error and quotes the first
 `ERRO` line of `relato.rvN`, which names what stopped the run.
 
-The command pairs each converted hydro plant, `CT` thermal plant and
-subsystem of the deck, the `IV` node included, with the entity of the same
-name in the case's `system/hydros.json`, `system/thermals.json` and
-`system/buses.json`, and each `dec_oper_interc` corridor with the line of
-`system/lines.json` between the two paired buses. Names are compared with the
-blanks around them removed and the letter case ignored. So a case converted
-by an earlier version, whose ids are positions and not the deck's codes, is
-compared as one converted by this version, and the report shows each entity
-under the id its case gives it.
+The command pairs each hydro plant, thermal plant and subsystem of the deck
+with the entity of the same code (id) in the case's `system/hydros.json`,
+`system/thermals.json` and `system/buses.json`. The thermal plants are those of
+`CT` and the GNL plants of `dadgnl`, whose generation comes from
+`dec_oper_gnl`; the `IV` node is bus 6. Names play no part: a plant the two
+sides name differently is still one plant, shown under the deck's name, and the
+`entity-renamed` note lists it with both names. A name two plants share is no
+obstacle either. An interchange pairs with the line of `system/lines.json`
+between the same two paired buses, in either direction, and several lines
+between the same two pair by line id. Plants marked `NW` are compared with
+nothing, since DECOMP does not operate them; the case's system stored energy and
+natural inflow energy still count them.
 
-The case must have been converted from `DECOMP_DIR`: when its hydro plant
-names differ from the deck's, the command exits 2 and lists the names only
-one of them holds. It exits 2 too when the deck or the case gives one name to
-two hydro plants, two thermal plants or two subsystems, as the two could not
-be told apart, and when the case lacks a `CT` thermal plant or a subsystem of
-the deck. A run output that holds a hydro id the case
-does not, as one written before the case was converted again does, is refused
-too: `compare decomp` exits 2 and `dashboard` exits 1; run novomodelo on the
-case again. Without the case's `system/hydros.json`, the deck's plant codes
-stand in for the case's hydro ids. Plants
-marked `NW` are not compared, since DECOMP does not operate them.
+The two sides do not need the same entities. A hydro plant, thermal plant,
+subsystem or line that only the deck or only the case has is drawn alone, with
+the values of its own side:
+
+- the Hydro and Thermal Plant Details tabs list a plant in an "Only in DECOMP"
+  or "Only in Novomodelo" group of the plant selector and in a table of the
+  plants on one side only;
+- the System tab lists the subsystems in a "Buses on one side only" table;
+- the Overview tab counts them in one line, outside the verdict;
+- the exported data holds rows of that side's source alone.
+
+The `entity-one-sided` warning lists each one with its code, name and side.
+They are left out of the gaps, the counts, the `--json` status and
+`top_divergences.json`, so the verdict covers the pairs only. The SIN and
+per-subsystem sums do count every plant of each side. A renumbered subsystem,
+one whose name the two sides give to different codes, gets no panel of its own:
+only the table and the warning show it.
+
+The `plants-not-converted` note lists the `UH` plants that the case leaves out
+because they have no initial volume and DECOMP keeps them only for the coupling
+with NEWAVE. They are not among the one-sided entities. A value in DECOMP's
+result tables for a plant, subsystem or interchange that the deck does not
+declare is left out, and the `decomp-result-entity-unresolved` warning lists it.
+
+The command does not check that the case was converted from `DECOMP_DIR`:
+against another deck it compares the codes the two share and lists the rest as
+one-sided. It does refuse two cases, both with exit 2:
+
+- `case-numbered-by-position`: the case was converted by a version of the
+  bridge before 0.24.0, which numbered the plants by position and not by deck
+  code. The `bridge_version` of `conversion_manifest.json` tells; without a
+  readable one, a hydro plant with id 0 does. Convert the deck again, run
+  novomodelo on the new case and rerun the command.
+- `case-deck-mismatch`: the run output holds a hydro id that the case's
+  `system/hydros.json` does not, because it was written before the case was
+  converted again. `compare decomp` exits 2 and `dashboard` exits 1; run
+  novomodelo on the case again. Without `system/hydros.json` beside the output
+  there is nothing to check against, so the comparison takes the ids the run
+  wrote and lists the extra ones as one-sided.
+
+With `--json`, the document has `schema_version` 3, and `unmapped` in its
+summary lists, in ascending order, the deck codes of the plants that
+`plants-not-converted` lists.
 
 Each variable is judged by its gap as `compare newave` judges it, and the
 console ends with each model's final lower bound and simulated mean cost. The

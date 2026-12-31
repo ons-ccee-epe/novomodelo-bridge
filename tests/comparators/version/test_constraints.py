@@ -20,8 +20,7 @@ from novomodelo_bridge.comparators.constraints import stage_bounds_novomodelo
 from novomodelo_bridge.comparators.version import findings
 from novomodelo_bridge.comparators.version.alignment import (
     AlignedPair,
-    NameAlignment,
-    align_by_name,
+    align_sides,
 )
 from novomodelo_bridge.comparators.version.availability import (
     Unavailable,
@@ -62,7 +61,7 @@ _LHS_SCHEMA = pl.Schema(
 )
 _FILE_WARNING = "constraints/generic_constraints.json could not be read"
 _ECHO = "generic_constraints/rows.parquet"
-_BASELINE_OFFSET, _CANDIDATE_OFFSET = 1, 100
+_BASELINE_OFFSET, _CANDIDATE_OFFSET = 1, 1
 
 
 @dataclass(frozen=True)
@@ -154,21 +153,12 @@ def _sides(
     )
 
 
-def _alignments(
-    baseline: SideInputs, candidate: SideInputs
-) -> dict[str, NameAlignment]:
-    return {
-        "hydro": align_by_name("hydro", baseline.hydros, candidate.hydros),
-        "bus": align_by_name("bus", baseline.buses, candidate.buses),
-    }
-
-
 def _compare(
     baseline: SideInputs, candidate: SideInputs, stages: Sequence[int] = _STAGES
 ) -> tuple[ConstraintComparison, list[dx.Diagnostic]]:
     with dx.collect() as sink:
         result = compare_generic_constraints(
-            baseline, candidate, _alignments(baseline, candidate), stages
+            baseline, candidate, align_sides(baseline, candidate), stages
         )
     return result, sink
 
@@ -320,7 +310,7 @@ class TestUnusableListThroughAvailability:
         assert verdict.unavailable == (
             Unavailable(GENERIC_CONSTRAINTS, None, "candidate"),
         )
-        assert findings.one_sided_entities([]) is None
+        assert findings.duplicated_names([]) is None
         assert findings.differing_constraints(()) is None
 
     def test_a_usable_list_on_both_sides_leaves_the_section_available(
@@ -562,7 +552,7 @@ class TestCompareGenericConstraints:
         baseline, candidate = _sides(tmp_path)
         candidate = replace(
             candidate,
-            hydros=[{**h, "name": f"{h['name']}_RENAMED"} for h in candidate.hydros],
+            hydros=[{**h, "id": h["id"] + 50} for h in candidate.hydros],
         )
 
         result, _ = _compare(baseline, candidate)

@@ -1855,7 +1855,8 @@ def fpha_metric_summary(metrics: pl.DataFrame) -> pl.DataFrame:
         One row per ``novomodelo_id`` with columns ``plant_name``, ``n_v``,
         ``planes_nw``, ``planes_cb``, ``mean_nmae``, ``worst_nmae``,
         ``mean_bias``, ``ghr_min``, ``ghr_max``, sorted by ``worst_nmae``
-        descending (nulls last), and ``side`` when *metrics* has it.
+        descending (nulls last) then ``novomodelo_id``, and ``side`` when *metrics*
+        has it.
     """
     side = [pl.col("side").first().alias("side")] if "side" in metrics.columns else []
     return (
@@ -1872,7 +1873,7 @@ def fpha_metric_summary(metrics: pl.DataFrame) -> pl.DataFrame:
             pl.col("gh_max_ratio").max().alias("ghr_max"),
             *side,
         )
-        .sort("worst_nmae", descending=True, nulls_last=True)
+        .sort("worst_nmae", "novomodelo_id", descending=[True, False], nulls_last=True)
     )
 
 

@@ -98,33 +98,6 @@ _UPPER_BOUND_SUMMARIES: Mapping[str, str] = {
 }
 
 
-def one_sided_entities(alignments: Sequence[NameAlignment]) -> Diagnostic | None:
-    """The entities one output holds and the other does not, one table row each."""
-    rows = sorted(
-        [alignment.entity_type, name, side]
-        for alignment in alignments
-        for side, names in (
-            (_BASELINE, alignment.only_in_baseline),
-            (_CANDIDATE, alignment.only_in_candidate),
-        )
-        for name in names
-    )
-    if not rows:
-        return None
-    return Diagnostic(
-        code="entity-one-sided",
-        severity=Severity.WARNING,
-        category=_CATEGORY,
-        title=f"Entities found in one output only ({len(rows)})",
-        summary=(
-            "The listed entities are found by name in the baseline output or in "
-            "the candidate output but not in both, so the comparison has nothing "
-            "to compare them with and leaves them out."
-        ),
-        table=DiagnosticTable(columns=["Entity type", "Name", "Only in"], rows=rows),
-    )
-
-
 def duplicated_names(alignments: Sequence[NameAlignment]) -> Diagnostic | None:
     """The names an output uses for several entities, one table row per output."""
     rows = sorted(

@@ -17,6 +17,7 @@ import polars as pl
 import pytest
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
+from novomodelo_bridge.comparators.code_alignment import Alignment
 from novomodelo_bridge.comparators.fpha import FPHA_SPLIT_SCHEMA
 from novomodelo_bridge.comparators.model import PercentileData
 from novomodelo_bridge.comparators.operating_points import (
@@ -29,7 +30,11 @@ from novomodelo_bridge.comparators.operating_points import (
 )
 from novomodelo_bridge.comparators.report_builder import build_comparison_tabs
 from novomodelo_bridge.comparators.version import operating_points
-from novomodelo_bridge.comparators.version.alignment import AlignedPair, align_by_name
+from novomodelo_bridge.comparators.version.alignment import (
+    AlignedPair,
+    align_by_name,
+    align_sides,
+)
 from novomodelo_bridge.comparators.version.operating_points import (
     operating_point_comparison,
     split_at_points,
@@ -408,6 +413,9 @@ def _case_sides(
     return baseline, candidate
 
 
+_NO_LONE_PLANTS = Alignment("hydro", (), (), ())
+
+
 def _compare(
     baseline: SideInputs,
     candidate: SideInputs,
@@ -419,6 +427,18 @@ def _compare(
         candidate,
         _pairs(baseline, candidate) if pairs is None else pairs,
         stages,
+        plants=_NO_LONE_PLANTS,
+    )
+
+
+def _compare_by_code(
+    baseline: SideInputs, candidate: SideInputs
+) -> OperatingPointComparison:
+    alignment = align_sides(baseline, candidate)
+    pairs = alignment.pairs("hydro")
+    assert pairs is not None
+    return operating_point_comparison(
+        baseline, candidate, pairs, (0, 1), plants=alignment.hydros
     )
 
 
@@ -512,7 +532,9 @@ class TestIdenticalCases:
 
 
 class TestPairing:
-    def test_plants_pair_by_name_and_not_by_position(self, tmp_path: Path) -> None:
+    def test_plants_follow_their_pair_and_not_their_position(
+        self, tmp_path: Path
+    ) -> None:
         baseline, candidate = _case_sides(
             tmp_path,
             SolvedCaseSpec(),
@@ -568,6 +590,69 @@ class TestPairing:
         baseline, candidate = _case_sides(tmp_path)
 
         _assert_default(_compare(baseline, candidate, pairs=()))
+
+
+class TestPlantsOfOneSide:
+    @pytest.mark.parametrize(
+        ("side", "baseline_hydros", "candidate_hydros", "own", "other"),
+        [
+            (
+                "reference",
+                ("FURNAS", "ITAIPU"),
+                ("FURNAS",),
+                "rho_source",
+                "rho_novomodelo",
+            ),
+            (
+                "compared",
+                ("FURNAS",),
+                ("FURNAS", "ITAIPU"),
+                "rho_novomodelo",
+                "rho_source",
+            ),
+        ],
+    )
+    def test_a_plant_of_one_side_has_split_rows_of_that_side_alone(
+        self,
+        side: str,
+        baseline_hydros: tuple[str, ...],
+        candidate_hydros: tuple[str, ...],
+        own: str,
+        other: str,
+        tmp_path: Path,
+    ) -> None:
+        baseline, candidate = _case_sides(
+            tmp_path,
+            SolvedCaseSpec(hydros=baseline_hydros),
+            SolvedCaseSpec(hydros=candidate_hydros),
+        )
+
+        comparison = _compare_by_code(baseline, candidate)
+
+        lone = comparison.split.filter(pl.col("side").is_not_null())
+        assert set(lone.select("novomodelo_id", "plant_name", "side").rows()) == {
+            (2, "ITAIPU", side)
+        }
+        assert sorted(lone["stage"].to_list()) == [0, 1]
+        assert lone[own].null_count() == 0
+        for column in (other, "d_total", *_NULL_COLUMNS):
+            assert lone[column].null_count() == lone.height, column
+        paired = comparison.split.filter(pl.col("side").is_null())
+        assert paired["novomodelo_id"].unique().to_list() == [1]
+        assert comparison.masked_hydro["novomodelo_id"].unique().to_list() == [1]
+
+    def test_a_plant_of_one_side_without_planes_has_no_split_row(
+        self, tmp_path: Path
+    ) -> None:
+        baseline, candidate = _case_sides(
+            tmp_path, SolvedCaseSpec(), SolvedCaseSpec(hydros=("FURNAS",))
+        )
+        _drop_planes(baseline, 2)
+
+        comparison = _compare_by_code(baseline, candidate)
+
+        assert comparison.split["novomodelo_id"].unique().to_list() == [1]
+        assert comparison.split.columns == list(FPHA_SPLIT_SCHEMA)
 
 
 class TestStages:

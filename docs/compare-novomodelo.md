@@ -2,7 +2,7 @@
 
 `compare novomodelo BASELINE_OUTPUT CANDIDATE_OUTPUT` sets the results of two
 solved Novomodelo cases side by side. It reads the `output/` directory of each
-case, pairs their entities by name, gives each variable's gap between the two
+case, pairs their entities by code, gives each variable's gap between the two
 runs, and judges the final bounds of their training. The runs may come from
 different novomodelo versions or from the same one. This page covers what the
 command reads, how the two runs are aligned, how to read the verdict, and what
@@ -48,6 +48,8 @@ From the case directory that holds the output, which is its parent, it reads:
 - `stages.json`;
 - `constraints/hydro_bounds.parquet`, `constraints/thermal_bounds.parquet`,
   `constraints/pumping_bounds.parquet` and `constraints/line_bounds.parquet`;
+- `conversion_manifest.json`, or the one in the output directory when the case
+  directory has none;
 - `system/pumping_stations.json`;
 - `constraints/generic_constraints.json`;
 - `scenarios/load_seasonal_stats.parquet`.
@@ -63,24 +65,34 @@ section.
 
 ## How the two runs are aligned
 
-Entities pair by name, never by id, because the same plant can carry
-different ids in two runs. Names are compared with the blanks around them
-removed and the letter case ignored, so `Furnas` and `FURNAS` name the same
-plant. For the same reason the command reads a case converted by an earlier
-version, numbered by position, against one converted by this version, as
-`compare newave`, `compare decomp` and `export dessem` read either against
-its deck.
+Hydro plants, thermal plants and buses pair by their code, the id each case
+gives them, which is the deck's code. Names play no part: entities with one
+code are one entity whatever their names, under the baseline's name, and the
+`entity-renamed` note lists those the two outputs name differently. A line
+pairs by the paired buses at its ends, in either direction, and several lines
+between the same two buses pair by line id. When the two outputs define a line
+in opposite directions, the baseline's flow is read with its sign reversed so
+that the same flow compares equal.
 
-- An entity found in one output only is left out of the comparison and listed
-  by the `entity-one-sided` warning.
-- A name held by more than one entity of one output is left out of the
-  comparison and listed by the `entity-name-duplicated` warning.
+- An entity found in one output only is drawn alone, with the values of its own
+  output, and listed by the `entity-one-sided` warning. It is left out of the
+  gaps, the counts, the status and `top_divergences.json`. The SIN and per-bus
+  sums count every plant of each output. A renumbered bus, one whose name the
+  two outputs give to different codes, gets no panel of its own.
+- Generic constraints pair by name, compared with the blanks around it removed
+  and the letter case ignored. A name held by more than one constraint of one
+  output is left out of the comparison and listed by the
+  `entity-name-duplicated` warning.
 - Only the stage ids both outputs hold are compared, and the others are listed
   by the `stage-sets-differ` warning. An output's stages are those of its
   `stages.json`.
-- A line pairs by name. When the two outputs define it between the same two
-  buses, matched by bus name, in opposite directions, the baseline's flow is
-  read with its sign reversed so that the same flow compares equal.
+
+Both cases must number their entities by deck code. A case converted by a
+version of the bridge before 0.24.0 numbered them by position, and the command
+refuses it with `case-numbered-by-position` and exit 2: convert the deck again
+and run novomodelo on the new case. The `bridge_version` of
+`conversion_manifest.json` tells; without a readable one, a hydro plant with id
+0 does.
 
 ## Labels
 
@@ -243,7 +255,8 @@ two cases share, for each paired plant and compared stage. The comparison
 builds that grid. It is neither run's own fitting window, so a plane read
 outside the window it was fitted for is an extrapolation.
 
-A plant fitted on one side only is left out, and no finding names it. The exact
+A plant that one output alone holds is drawn alone, with its own planes. A
+paired plant fitted on one side only is left out, and no finding names it. The exact
 production function is not available between two Novomodelo outputs, so the
 columns that need it, the exact productivity and the fit error of each run's
 planes, stay empty. The `production-function` and `operating-points` sections
@@ -281,19 +294,20 @@ entities found in one output only, the sections left out, whether the upper
 bounds are comparable and why, the bridge version and git commit, a timestamp,
 the names of the files written, the top divergences, and every finding. A data
 file that cannot be written is a warning on stderr and does not change the exit
-code.
+code. An entity found in one output only has rows of that output's source alone
+in `comparison.parquet` and `comparison.csv`, and none in the summary files.
 
 With `--json`, stdout holds one JSON document and the human-readable output is
 suppressed. Its keys are `schema_version`, `command`, `status`, `summary` and
-`diagnostics`. The summary keys, in order, are:
+`diagnostics`, and `schema_version` is 3. The summary keys, in order, are:
 
 - `tolerance`, `total`, `close`, `moderate`, `far` and `far_variables`: the
   tolerance and the count of compared variables by band, with each far variable
   and its gap, largest first;
 - `baseline_version` and `candidate_version`: the recorded versions, null when
   an output records none;
-- `only_in_baseline` and `only_in_candidate`: the names found in one output
-  only, by entity type;
+- `only_in_baseline` and `only_in_candidate`: the names of the entities found
+  in one output only, by entity type;
 - `upper_bound_comparable`, `baseline_gap_percent`, `candidate_gap_percent` and
   `gap_delta_pp`: the verdict of the upper bounds and the gaps of
   [Convergence and the verdict](#convergence-and-the-verdict).
@@ -326,6 +340,7 @@ before anything is read.
 | `hydros.json` or `buses.json` is not found | 1 |
 | Either of them cannot be parsed, or has an entry without an integer id or a name | 1 |
 | Another file is present and cannot be read | 2 |
+| The case was converted before 0.24.0 and numbers its entities by position (`case-numbered-by-position`, naming the side) | 2 |
 | The run output holds a hydro id its case's `hydros.json` does not, left from an earlier conversion of the case (`case-deck-mismatch`, naming the side) | 2 |
 | Invalid command line | 2 |
 | Both outputs are read | 0 |
@@ -345,8 +360,9 @@ comparison notes on stderr, and they are in `comparison.json` and in the
 
 | Code | Severity | Meaning |
 |------|----------|---------|
-| `entity-one-sided` | warning | An entity is found by name in one output only, so the comparison leaves it out. The table gives its entity type, its name and the side. |
-| `entity-name-duplicated` | warning | A name belongs to more than one entity in one output, so the comparison leaves those entities out. Names that differ only in letter case or surrounding blanks count as one. |
+| `entity-one-sided` | warning | An entity has a code, or a line a pair of end buses, that one output only holds, so it is shown alone and the verdict does not cover it. The table gives its code, name, entity type and side. |
+| `entity-renamed` | note | Entities with one code have different names in the two outputs. They are compared as one, under the baseline's name. |
+| `entity-name-duplicated` | warning | A name belongs to more than one generic constraint in one output, so the comparison leaves those constraints out. Names that differ only in letter case or surrounding blanks count as one. |
 | `stage-sets-differ` | warning | Some stages are in one output only, so the comparison leaves them out and compares the stages both hold. Stage ids are 0-based. |
 | `section-unavailable` | warning | A section or a column is missing in one output or both, so the comparison leaves it out for both. A section of optional files missing in both outputs is not listed. |
 | `generic-constraint-differs` | warning | A generic constraint has the same name in both outputs and different terms, bounds or both over the stages both hold. A bound that one output evaluates in each solve and the other fixes, or a row that only one holds under an activation condition, is a different bound. The report draws it with the candidate's definition and evaluates each output with its own, so the two values are not those of one constraint. |
@@ -364,9 +380,9 @@ not found or a warning that a file could not be read. Each starts with
 1. **Risk-averse and unknown upper bounds are not judged.** Under `risk-averse`
    and `risk-unknown` only the final lower bound is judged, and lower bounds of
    different risk measures bound different objectives.
-2. **A plant fitted on one side only is left out.** Neither the comparison of
-   the fitted planes nor the productivity gap holds it, and no finding names
-   it.
+2. **A paired plant fitted on one side only is left out.** Neither the
+   comparison of the fitted planes nor the productivity gap holds it, and no
+   finding names it.
 3. **A null realized flow is read as 0.** A null evaporation or water
    withdrawal flow, or a null violation slack on either, reads as 0, as in
    `compare newave`.

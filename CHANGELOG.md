@@ -14,6 +14,38 @@ links are cobre-bridge's.
 
 ## [Unreleased]
 
+### Changed
+
+#### Compare and dashboard
+
+- **BREAKING: `compare newave`, `compare decomp` and `compare novomodelo`
+  refuse a case converted before 0.24.0** (`case-numbered-by-position`, exit
+  2). Convert the deck again and run novomodelo on the new case.
+- **BREAKING: `compare decomp --json` lists in `unmapped` the deck codes of
+  the plants the conversion does not carry**, in ascending order. Update
+  scripts that read it.
+- **BREAKING: `compare newave` reports the deck plants the case leaves out as
+  `plants-not-converted`** in place of `fictitious-plants-excluded`. Update
+  scripts that filter on it.
+- **The `compare` commands pair hydro plants, thermal plants and buses by
+  code and lines by their end buses**, and no longer stop when names or plant
+  sets differ. A renamed pair is noted.
+- **`compare` shows a plant, bus or line that one side only has on its own,
+  and lists it in a warning**, outside the verdict. SIN and bus sums count
+  every plant of each side, so results change.
+- **`compare decomp` compares the GNL thermal plants of `dadgnl`**, so results
+  change.
+
+#### All commands
+
+- **BREAKING: every command's `--json` envelope has `schema_version` 3.**
+  Update scripts that read it.
+
+### Removed
+
+- **BREAKING: the `line-bus-unmapped` and `line-bus-pair-ambiguous` findings
+  of `compare`.** Update scripts that filter on them.
+
 ## [0.24.0] - 2026-12-22
 
 Pairs the bridge with the **novomodelo 0.24.1** release and pins

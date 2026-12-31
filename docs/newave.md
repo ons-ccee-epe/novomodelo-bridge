@@ -456,24 +456,57 @@ the gaps and the agreement; NEWAVE months published after the case's end are
 drawn without a Novomodelo pair.
 
 The command pairs each hydro plant, thermal plant and subsystem of the deck
-with the entity of the same name in the case's `system/hydros.json`,
-`system/thermals.json` and `system/buses.json`, and each interchange with the
-line of `system/lines.json` between the two paired subsystems. Names are
-compared with the blanks around them removed and the letter case ignored. So
-a case converted by an earlier version, whose ids are positions and not the
-deck's codes, is compared as one converted by this version, and the report
-shows each entity under the id its case gives it.
+with the entity of the same code (id) in the case's `system/hydros.json`,
+`system/thermals.json` and `system/buses.json`. Names play no part: a plant the
+two sides name differently is still one plant, shown under NEWAVE's name, and
+the `entity-renamed` note lists it with both names. A name two plants share is
+no obstacle either. An interchange pairs with the line of `system/lines.json`
+between the same two paired subsystems, in either direction, and several lines
+between the same two pair by line id.
 
-The case must have been converted from `NEWAVE_DIR`: when its hydro plant
-names differ from the deck's, the command exits 2 and lists the names only
-one of them holds. It exits 2 too when the deck or the case gives one name to
-two hydro plants, two thermal plants or two subsystems, as the two could not
-be told apart, and when the case lacks a thermal plant or a subsystem of the
-deck. A run output that holds a hydro id the case
-does not, as one written before the case was converted again does, is refused
-too: `compare newave` exits 2 and `dashboard` exits 1; run novomodelo on the
-case again. Without the case's `system/hydros.json`, the deck's plant codes
-stand in for the case's hydro ids.
+The two sides do not need the same entities. The NEWAVE side holds what
+`convert newave` converts, and the case side what its `system/` files hold,
+without the coupling auxiliary plants. A hydro plant, thermal plant, subsystem
+or line that only one side has is drawn alone, with the values of its own side:
+
+- the Hydro and Thermal Plant Details tabs list a plant in an "Only in NEWAVE"
+  or "Only in Novomodelo" group of the plant selector and in a table of the
+  plants on one side only;
+- the System tab lists the subsystems in a "Buses on one side only" table;
+- the Overview tab counts them in one line, outside the verdict;
+- the exported data holds rows of that side's source alone.
+
+The `entity-one-sided` warning lists each one with its code, name and side.
+They are left out of the gaps, the counts, the `--json` status and
+`top_divergences.json`, so the verdict covers the pairs only. The SIN and
+per-subsystem sums do count every plant of each side. A renumbered subsystem,
+one whose name the two sides give to different codes, gets no panel of its own:
+only the table and the warning show it.
+
+The `plants-not-converted` note lists the deck plants that the conversion does
+not carry to the case although they run in NEWAVE or share a gauge station with
+a plant that does, each with its reason: fictitious plants, the plants left out
+with their fictitious twins, and `NE` plants that only get units. They are not
+among the one-sided entities. When a plant is left out with its twin, the
+`fictitious-plant-twin-not-converted` warning still explains it.
+
+The command does not check that the case was converted from `NEWAVE_DIR`:
+against another deck it compares the codes the two share and lists the rest as
+one-sided. It does refuse two cases, both with exit 2:
+
+- `case-numbered-by-position`: the case was converted by a version of the
+  bridge before 0.24.0, which numbered the plants by position and not by deck
+  code. The `bridge_version` of `conversion_manifest.json` tells; without a
+  readable one, a hydro plant with id 0 does. Convert the deck again, run
+  novomodelo on the new case and rerun the command.
+- `case-deck-mismatch`: the run output holds a hydro id that the case's
+  `system/hydros.json` does not, because it was written before the case was
+  converted again. `compare newave` exits 2 and `dashboard` exits 1; run
+  novomodelo on the case again. Without `system/hydros.json` beside the output
+  there is nothing to check against, so the comparison takes the ids the run
+  wrote and lists the extra ones as one-sided.
+
+With `--json`, the document has `schema_version` 3.
 
 The exchanges between subsystems are judged by each subsystem's net import,
 the flow its lines carry in less the flow they carry out, against the nwlistop
@@ -506,8 +539,8 @@ comparable:
 - No input `.dat` file is newer than the NEWAVE outputs. Otherwise the
   converted case and the published results come from different decks.
 - The case's `conversion_manifest.json` is still next to its `stages.json`:
-  `compare newave` refuses a case without it, and reads from it the horizon
-  the case was converted with.
+  `compare newave` reads from it the horizon the case was converted with and,
+  without it, compares on the deck's horizon.
 
 Then read the report cost-first: the cost breakdown says which component
 differs, the per-stage costs say where, and the system and per-bus operation

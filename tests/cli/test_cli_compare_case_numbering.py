@@ -24,6 +24,7 @@ from novomodelo_bridge.comparators.newave.alignment import (
 )
 from novomodelo_bridge.comparators.newave.readers import read_newave_net_load
 from novomodelo_bridge.core.case_identity import EntityNames
+from novomodelo_bridge.core.units import MEAN_MONTH_HOURS
 from novomodelo_bridge.decomp.case import DecompCase
 from novomodelo_bridge.decomp.case_identity import (
     deck_entity_names as decomp_deck_names,
@@ -517,7 +518,13 @@ def _decomp_results(
         ),
         "read_dec_oper_sist": _stage_frame(
             [
-                {"codigo_submercado": code, "deficit_MW": 0.0, "cmo": cmo}
+                {
+                    "codigo_submercado": code,
+                    "deficit_MW": 0.0,
+                    "cmo": cmo,
+                    "earm_final_MWmes": 1000.0 * code,
+                    "ena_MWmes": 100.0 * code,
+                }
                 for code, cmo in ((1, 150.0), (2, 140.0), (3, 130.0), (4, 120.0))
             ]
         ),
@@ -625,7 +632,10 @@ def decomp_asymmetric(tmp_path_factory: pytest.TempPathFactory) -> _Asymmetric:
         root / "case",
         solved_case_spec(
             scenario.compared,
-            tuple((name, codes[a], codes[b]) for name, a, b in _DECOMP_LINES),
+            tuple(
+                (name, codes[a], codes[b])
+                for name, a, b in (*_DECOMP_LINES, ("NE-N", "NE", "N"))
+            ),
             stages=_DECOMP_STAGES,
             scenarios=1,
             start_month="2026-08",
@@ -646,7 +656,7 @@ def decomp_asymmetric(tmp_path_factory: pytest.TempPathFactory) -> _Asymmetric:
 
 def _operated_hydro_total(scenario: AsymmetricScenario) -> float:
     """The first-stage hydro sum of the case less ESTRELA (260), which the deck
-    marks ``NW``: DECOMP does not operate it, so neither side counts it."""
+    marks ``NW``: DECOMP does not operate it, so it is compared with nothing."""
     codes = sorted(scenario.compared.hydros)
     return _solved_total(400.0, len(codes)) - 400.0 * (1 + codes.index(260))
 
@@ -669,7 +679,8 @@ def test_compare_decomp_lists_the_entities_only_one_side_has(
         for code in codes[family]
     }
     assert {(row[1], row[3]) for row in rows if row[2] == "line"} == {
-        (name, "DECOMP") for name in ("SE-NE", "SE-IV", "SE-FC", "N-SE", "IV-S")
+        *((name, "DECOMP") for name in ("SE-NE", "SE-IV", "SE-FC", "N-SE", "IV-S")),
+        ("NE-N", "Novomodelo"),
     }
 
 
@@ -745,6 +756,67 @@ def test_compare_decomp_charts_the_lone_plants_of_each_side(
         assert f'data-plant="{key}"' in tab
         assert data[key]["side"] == side
         assert data[key][f"generation_mw_{series}"]
+
+
+def test_compare_decomp_exports_the_lines_and_buses_of_one_side(
+    decomp_asymmetric: _Asymmetric,
+) -> None:
+    scenario, run = decomp_asymmetric
+    removed = scenario.reference.buses[min(scenario.only_in_reference["buses"])]
+    added = scenario.compared.buses[min(scenario.only_in_compared["buses"])]
+
+    assert _sources(run.comparison, "line", "SE-NE") == ["newave"]
+    assert _sources(run.comparison, "line", "NE-N") == ["novomodelo"]
+    assert _sources(run.comparison, "bus", removed) == ["newave"]
+    assert _sources(run.comparison, "bus", added) == ["novomodelo"]
+
+
+def test_compare_decomp_system_energy_counts_every_plant_of_each_side(
+    decomp_asymmetric: _Asymmetric,
+) -> None:
+    scenario, run = decomp_asymmetric
+    balance = _tab(run, "tab-balance")
+
+    stored = _first_stage(balance, "System Stored Energy (EARM)")
+    inflow = _first_stage(balance, "System Natural Inflow Energy (ENA)")
+
+    # The case's sums hold every plant, ESTRELA included: DECOMP's submarket
+    # table gives its water to the plant below it.
+    plants = len(scenario.compared.hydros)
+    assert stored["Novomodelo Mean"] == _solved_total(3.1e6, plants)
+    assert inflow["Novomodelo Mean"] == _solved_total(50.0, plants)
+    deck = DecompCase.from_directory(_DECOMP_MINI_DECK)
+    hours = deck.calendar[0].total_hours
+    assert stored["DECOMP SIN"] == pytest.approx(10_000.0 * MEAN_MONTH_HOURS)
+    assert inflow["DECOMP SIN"] == pytest.approx(1000.0 * MEAN_MONTH_HOURS / hours)
+
+
+def test_compare_decomp_reports_the_rows_the_case_leaves_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deck = finished_run_copy(_DECOMP_MINI_DECK, tmp_path / "deck", "decomp")
+    names = decomp_deck_names(DecompCase.from_directory(deck))
+    output = build_solved_case(
+        tmp_path / "case",
+        solved_case_spec(names, (), stages=_DECOMP_STAGES, start_month="2026-08"),
+    )
+    # A UH row with no initial volume: DECOMP keeps BOCAINA (22) for the
+    # coupling with NEWAVE only.
+    dadger = deck / "dadger.rv2"
+    lines = dadger.read_bytes().split(b"\n")
+    first = next(i for i, line in enumerate(lines) if line.startswith(b"UH    1 "))
+    end = b"\r" if lines[first].endswith(b"\r") else b""
+    lines.insert(first + 1, b"UH   22  10" + end)
+    dadger.write_bytes(b"\n".join(lines))
+    _patch_decomp_readers(monkeypatch, _decomp_results())
+
+    run = _compare("decomp", deck, output)
+
+    assert run.code == 0
+    assert [row[:2] for row in _table_rows(run, "plants-not-converted")] == [
+        [22, "BOCAINA"]
+    ]
+    assert run.envelope["summary"]["unmapped"] == [22]
 
 
 def test_compare_decomp_exports_both_sources_of_a_pair_and_one_of_a_lone_plant(

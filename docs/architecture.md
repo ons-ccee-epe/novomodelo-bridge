@@ -49,13 +49,28 @@ or serialises them into the `--json` verdict. Rich is imported nowhere else.
 `compare` has the same shape with `comparators/` in the track's place:
 readers for the source model (`comparators/newave/readers.py`,
 `comparators/decomp/readers.py`) and for Novomodelo (`novomodelo/readers.py`), an
-alignment step that reuses the track's id mapping, one `ComparisonDataset`
-model, exporters, and the HTML report assembled from `comparators/charts/`.
+alignment step, one `ComparisonDataset` model, exporters, and the HTML report
+assembled from `comparators/charts/`.
 `dashboard/` loads a solved case's `output/` into one `DashboardData` object
 and renders one module per tab under `dashboard/tabs/`. Both read each
 plant's chart bounds through `novomodelo/plant_bounds.py` and derive the pumped
 flows with `novomodelo/hydro_derived.py`, so they draw the same values. Both
 reuse `ui/theme.py` and `ui/html/` and neither touches the Rich console.
+
+The alignment step pairs by code, and one implementation serves every
+`compare` command. `comparators/code_alignment.py` pairs hydro plants, thermal
+plants and buses by their id and lines by the paired buses at their ends; a
+name labels an entity and never makes or breaks a pair.
+`comparators/alignment_findings.py` builds the findings of that alignment, for
+the entities one side only holds, the pairs named differently and the source
+plants the conversion does not carry, so their codes and columns are the same
+on every command that reports them. A pair becomes a row the verdict reads. An
+entity on one side only becomes a `SideValue` (`comparators/model.py`), which
+the report and the exported data draw alone and the verdict never reads. A case
+that numbers its plants by position is refused before the alignment
+(`refuse_case_numbered_by_position` in `novomodelo/readers.py`).
+`tests/comparators/test_code_alignment.py` and
+`tests/comparators/test_alignment_findings.py` pin the rules.
 
 The inflow indicators of the `dashboard` take their own path.
 `dashboard/inflow_quality.py` builds the indicator table once per run and holds
@@ -91,7 +106,8 @@ whole command, recorded there as an observation.
 `compare novomodelo` sets two Novomodelo outputs against each other through
 `comparators/version/`, with no source model. It decides from the probe which
 sections both outputs can supply, reads those sections with the readers of
-`novomodelo/readers.py`, and pairs entities by name, not by id. It then fills
+`novomodelo/readers.py`, and pairs entities by code, with the baseline as the
+reference, and generic constraints by name. It then fills
 the same `ComparisonDataset`, with the baseline in the slots the source model
 fills for `compare newave` and `compare decomp`, so the exporters, the verdict
 and the chart code are the shared ones.

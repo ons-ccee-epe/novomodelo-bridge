@@ -8,9 +8,9 @@ with a case refuses a case numbered by position
 (:func:`refuse_positional_case`, code ``case-numbered-by-position``). The
 ``compare`` commands then pair entities by code, while ``export dessem`` pairs
 them by name (:func:`pair_by_name`), where a deck the case was not converted
-from shows as a different set of hydro plant names, or as a thermal plant or bus
-name the case lacks. Every command that reads a run output checks that it holds
-only the case's hydros.
+from shows as a different set of hydro plant names, or as a bus name the case
+lacks. Every command that reads a run output checks that it holds only the
+case's hydros.
 """
 
 from __future__ import annotations
@@ -55,7 +55,6 @@ class CaseIds:
     every id is in the default ``CaseIds()``."""
 
     hydros: Mapping[int, int] = field(default_factory=dict)
-    thermals: Mapping[int, int] = field(default_factory=dict)
     buses: Mapping[int, int] = field(default_factory=dict)
 
     def hydro(self, deck_id: int) -> int:
@@ -76,25 +75,23 @@ class CaseIds:
 
 
 def pair_by_name(deck: EntityNames, case: EntityNames) -> CaseIds:
-    """The id *case* gives each entity of *deck*: the id of the case entity of
-    the same name, family by family.
+    """The id *case* gives each hydro plant and bus of *deck*: the id of the
+    case entity of the same name, family by family.
 
     The deck must hold the case's hydro plants, no more and no fewer, and the
-    case every thermal plant and bus of the deck; a thermal plant or bus only
-    the case holds, such as a GNL plant the source model declares apart from
-    the thermal names it gives, keeps its id. A family the case holds nothing
-    of, such as a run output without its case, keeps every deck id.
+    case every bus of the deck; a bus only the case holds keeps its id. A family
+    the case holds nothing of, such as a run output without its case, keeps
+    every deck id.
 
     Raises:
         RepeatedEntityNameError: two entities of one family share a name the
             pairing needs, in the deck or in the case.
         CaseIdentityError: the deck and the case hold different hydro plant
-            names, or the case lacks the name of a deck thermal plant or bus.
+            names, or the case lacks the name of a deck bus.
     """
     return CaseIds(
         hydros=_hydro_ids(deck.hydros, case.hydros),
-        thermals=_ids_by_name("thermal plant", deck.thermals, case.thermals),
-        buses=_ids_by_name("bus", deck.buses, case.buses),
+        buses=_bus_ids(deck.buses, case.buses),
     )
 
 
@@ -114,19 +111,17 @@ def _hydro_ids(deck: Mapping[int, str], case: Mapping[int, str]) -> dict[int, in
     return {deck_by_name[key]: case_by_name[key] for key in deck_by_name}
 
 
-def _ids_by_name(
-    family: str, deck: Mapping[int, str], case: Mapping[int, str]
-) -> dict[int, int]:
+def _bus_ids(deck: Mapping[int, str], case: Mapping[int, str]) -> dict[int, int]:
     if not case:
         return {}
-    deck_by_name, case_by_name = _by_name(family, deck, case)
+    deck_by_name, case_by_name = _by_name("bus", deck, case)
     missing = sorted(
         deck_by_name.keys() - case_by_name.keys(), key=deck_by_name.__getitem__
     )
     if missing:
         raise CaseIdentityError(
-            f"the {family} names differ between the case and the deck: the deck "
-            f"converts {counted(len(missing), family)} the case does not hold; "
+            "the bus names differ between the case and the deck: the deck "
+            f"converts {counted(len(missing), 'bus', 'buses')} the case does not hold; "
             f"names only the deck holds: {missing[:5]}"
         )
     return {deck_by_name[key]: case_by_name[key] for key in deck_by_name}

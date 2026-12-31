@@ -205,8 +205,8 @@ stdout, including when it fails. Human-readable rendering is suppressed.
 | ----------- | -------------------------------------------------------------------------------------------------------- |
 | `check`     | 0 ready, 1 ready with warnings, 2 will not convert                                                       |
 | `convert`   | 0 converted, 1 conversion error, 2 `--validate` reported a load failure                                  |
-| `compare newave`, `compare decomp` | 0 compared, 1 source case not found or refused, or its run left no results, 2 case from another deck, deck or case that gives one name to two plants or subsystems, Novomodelo output from an earlier conversion of the case, or output unreadable |
-| `compare novomodelo` | 0 compared, 1 an output directory not found, or its hydro or bus list missing or malformed, 2 a directory that is not a Novomodelo output, a file that cannot be read, or an output from an earlier conversion of its case |
+| `compare newave`, `compare decomp` | 0 compared, 1 source case not found or refused, or its run left no results, 2 case that numbers its plants by position, Novomodelo output from an earlier conversion of the case, or output unreadable |
+| `compare novomodelo` | 0 compared, 1 an output directory not found, or its hydro or bus list missing or malformed, 2 a directory that is not a Novomodelo output, a file that cannot be read, an output from an earlier conversion of its case, or a case that numbers its plants by position |
 | `dashboard` | 0 written, 1 error |
 | `export`    | 0 exported, 1 export failed, including a case from another deck |
 

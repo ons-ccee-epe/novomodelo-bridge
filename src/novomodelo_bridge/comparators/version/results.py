@@ -22,7 +22,12 @@ from typing import Any, cast
 
 import polars as pl
 
+from novomodelo_bridge.comparators.alignment_findings import (
+    one_sided_entities,
+    renamed_entities,
+)
 from novomodelo_bridge.comparators.analyze import build_results_dataset
+from novomodelo_bridge.comparators.code_alignment import case_hydro_buses
 from novomodelo_bridge.comparators.dataset import ComparisonDataset
 from novomodelo_bridge.comparators.model import PercentileData
 from novomodelo_bridge.comparators.operating_points import (
@@ -33,11 +38,12 @@ from novomodelo_bridge.comparators.version.adapter import (
     STAGE_COST_GATES,
     BaselineFrames,
     encode_baseline,
+    slack_side_values,
 )
 from novomodelo_bridge.comparators.version.alignment import (
-    NameAlignment,
+    SideAlignment,
     StageAlignment,
-    align_by_name,
+    align_sides,
     align_stages,
 )
 from novomodelo_bridge.comparators.version.availability import (
@@ -64,7 +70,6 @@ from novomodelo_bridge.comparators.version.findings import (
     differing_stage_sets,
     duplicated_names,
     emit_findings,
-    one_sided_entities,
     same_output_compared,
     unavailable_sections,
     upper_bound_not_comparable,
@@ -74,6 +79,7 @@ from novomodelo_bridge.comparators.version.operating_points import (
     operating_point_comparison,
 )
 from novomodelo_bridge.comparators.version.operation import (
+    one_sided_values,
     operation_rows,
     operation_variables,
     read_operation_frames,
@@ -152,25 +158,9 @@ def _availability(side: SideInputs) -> dict[str, frozenset[str] | None]:
     return with_entity_lists(side.partitions, usable)
 
 
-def _entity_alignments(
-    baseline: SideInputs, candidate: SideInputs
-) -> dict[str, NameAlignment]:
-    """The entity types whose list both sides can use, hydro and bus always.
-
-    A ``None`` list is never aligned and never replaced by ``[]``: it reads as
-    an unavailable section, not as an entity type without entities.
-    """
-    lists = {
-        "hydro": (baseline.hydros, candidate.hydros),
-        "bus": (baseline.buses, candidate.buses),
-        "thermal": (baseline.thermals, candidate.thermals),
-        "line": (baseline.lines, candidate.lines),
-    }
-    return {
-        entity_type: align_by_name(entity_type, baseline_list, candidate_list)
-        for entity_type, (baseline_list, candidate_list) in lists.items()
-        if baseline_list is not None and candidate_list is not None
-    }
+def _hydro_buses(side: SideInputs) -> dict[int, int]:
+    with side_tagged(side.side):
+        return case_hydro_buses(side.output_dir, [h["id"] for h in side.hydros])
 
 
 def _bounds(side: SideInputs) -> pl.DataFrame:
@@ -242,21 +232,32 @@ def _hydro_meta(
 
 
 def _bus_meta(
-    candidate: SideInputs, sections: Mapping[str, SectionAvailability]
+    candidate: SideInputs,
+    sections: Mapping[str, SectionAvailability],
+    bus_labels: Mapping[int, str],
 ) -> dict[int, dict]:
     if sections[BUS].available:
         with side_tagged(candidate.side):
-            return read_novomodelo_bus_metadata(candidate.output_dir)
-    # Not the reader: it raises on load statistics that lack the columns BUS requires.
-    return {
-        bus["id"]: {"name": bus["name"], "has_load": False} for bus in candidate.buses
-    }
+            meta = read_novomodelo_bus_metadata(candidate.output_dir)
+    else:
+        # Not the reader: it raises on load statistics without the columns BUS needs.
+        meta = {
+            bus["id"]: {"name": bus["name"], "has_load": False}
+            for bus in candidate.buses
+        }
+    # The report matches a bus of one side to the other's by name, so a paired
+    # bus goes by its label on both.
+    for bus_id, label in bus_labels.items():
+        if bus_id in meta:
+            meta[bus_id]["name"] = label
+    return meta
 
 
 def _candidate_render(
     candidate: SideInputs,
     sections: Mapping[str, SectionAvailability],
     frames: BaselineFrames,
+    bus_labels: Mapping[int, str],
 ) -> dict[str, Any]:
     """The candidate's render inputs; a field whose section is unavailable keeps
     its default."""
@@ -305,7 +306,7 @@ def _candidate_render(
         if sections[ENERGY_BALANCE].available:
             fields["bus_aggregates"] = frames.bus_aggregates
     fields["novomodelo_hydro_meta"] = _hydro_meta(candidate, sections)
-    fields["novomodelo_bus_meta"] = _bus_meta(candidate, sections)
+    fields["novomodelo_bus_meta"] = _bus_meta(candidate, sections, bus_labels)
     return fields
 
 
@@ -324,7 +325,7 @@ def _production(
     baseline: SideInputs,
     candidate: SideInputs,
     sections: Mapping[str, SectionAvailability],
-    alignment: NameAlignment,
+    alignment: SideAlignment,
     stages: StageAlignment,
 ) -> dict[str, Any]:
     """The fitted-surface and operating-point fields, whichever of the two
@@ -333,14 +334,15 @@ def _production(
     points = sections[OPERATING_POINTS].available
     if not (surface or points):
         return {}
+    hydro_pairs = alignment.pairs("hydro") or ()
     comparison = OperatingPointComparison()
     if points:
         comparison = operating_point_comparison(
-            baseline, candidate, alignment.pairs, stages.common
+            baseline, candidate, hydro_pairs, stages.common, plants=alignment.hydros
         )
     if surface:
         metrics, grid, spill = fpha_surface_comparison(
-            baseline, candidate, alignment.pairs, stages.common
+            baseline, candidate, hydro_pairs, stages.common, plants=alignment.hydros
         )
         comparison = replace(comparison, metrics=metrics, surface=grid, spill=spill)
     if not sections[HYDRO].available:
@@ -354,18 +356,18 @@ def _production(
 def _findings(
     baseline_output_dir: Path,
     candidate_output_dir: Path,
-    alignments: Mapping[str, NameAlignment],
+    alignment: SideAlignment,
     stages: StageAlignment,
     unavailable: Sequence[Unavailable],
     constraints: ConstraintComparison | None,
     bounds: BoundsComparison,
 ) -> None:
-    aligned = list(alignments.values())
     emit_findings(
         [
             same_output_compared(baseline_output_dir, candidate_output_dir),
-            one_sided_entities(aligned),
-            duplicated_names(aligned),
+            one_sided_entities(alignment.entities, SIDES, alignment.lines),
+            renamed_entities(alignment.entities, SIDES),
+            duplicated_names([constraints.alignment] if constraints else []),
             differing_stage_sets(stages),
             unavailable_sections(unavailable),
             differing_constraints(constraints.differing if constraints else ()),
@@ -400,6 +402,7 @@ def build_version_dataset(
         FieldParseError: ``hydros.json`` or ``buses.json`` is malformed.
         NovomodeloReadError: a present file cannot be read.
         StaleRunOutputError: a run output holds a hydro id its case lacks.
+        CaseNumberedByPositionError: a case numbers its plants by position.
     """
     require_output_dir(baseline_output_dir, _BASELINE)
     require_output_dir(candidate_output_dir, _CANDIDATE)
@@ -410,13 +413,18 @@ def build_version_dataset(
     sections = decide_sections(_availability(baseline), _availability(candidate))
     unavailable = unavailable_rows(sections.values())
 
-    alignments = _entity_alignments(baseline, candidate)
+    # A plant only one side has goes to its own bus in the per-bus charts, which
+    # the energy balance section's partitions give.
+    hydro_buses: tuple[dict[int, int], dict[int, int]] = ({}, {})
+    if sections[ENERGY_BALANCE].available:
+        hydro_buses = (_hydro_buses(baseline), _hydro_buses(candidate))
+    alignment = align_sides(baseline, candidate, hydro_buses)
+    bus_labels = {pair.code: pair.label for pair in alignment.buses.pairs}
     constraints = None
     if sections[GENERIC_CONSTRAINTS].available:
         constraints = compare_generic_constraints(
-            baseline, candidate, alignments, stages.common
+            baseline, candidate, alignment, stages.common
         )
-        alignments = {**alignments, "generic_constraint": constraints.alignment}
 
     variables = operation_variables(sections)
     if sections[HYDRO].available:
@@ -425,11 +433,9 @@ def build_version_dataset(
     candidate_operation = read_operation_frames(candidate, variables)
     rows = apply_tie_marks(
         operation_rows(
-            baseline,
-            candidate,
             baseline_operation,
             candidate_operation,
-            alignments,
+            alignment,
             variables,
             stages.common,
         ),
@@ -452,24 +458,35 @@ def build_version_dataset(
     slots = encode_baseline(
         baseline_frames,
         baseline,
-        alignments["hydro"].pairs,
+        bus_labels,
         cost_columns=sections[COSTS].variables,
         balance_variables=sections[ENERGY_BALANCE].variables,
     )
     percentiles = PercentileData(
         **slots,
-        **_candidate_render(candidate, sections, candidate_frames),
+        **_candidate_render(candidate, sections, candidate_frames, bus_labels),
         **_constraint_fields(constraints),
-        **_production(baseline, candidate, sections, alignments["hydro"], stages),
+        **_production(baseline, candidate, sections, alignment, stages),
         nw_offset=0,
         nw_max_stage=max_stage,
     )
+    one_sided, unmatched = one_sided_values(
+        baseline_operation, candidate_operation, alignment, variables, stages.common
+    )
+    one_sided += slack_side_values(
+        slots["nw_hydro_slacks"], alignment.hydros.only_in_reference, stages.common
+    )
 
-    dataset = build_results_dataset(rows, percentiles, tolerance)
+    dataset = build_results_dataset(
+        rows, percentiles, tolerance, one_sided=one_sided, unmatched=unmatched
+    )
     dataset.metadata[METADATA_KEY] = build_facts(
         baseline,
         candidate,
-        list(alignments.values()),
+        [
+            *alignment.one_sided_names(),
+            *([constraints.alignment] if constraints else []),
+        ],
         unavailable,
         bounds,
         side_labels(
@@ -484,7 +501,7 @@ def build_version_dataset(
     _findings(
         baseline_output_dir,
         candidate_output_dir,
-        alignments,
+        alignment,
         stages,
         unavailable,
         constraints,

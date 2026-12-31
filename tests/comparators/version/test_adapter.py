@@ -12,14 +12,15 @@ import pytest
 
 from novomodelo_bridge.comparators.analyze import build_results_dataset
 from novomodelo_bridge.comparators.charts import _COST_MAP, _resolve_cost_categories
+from novomodelo_bridge.comparators.code_alignment import CodedEntity
 from novomodelo_bridge.comparators.model import PercentileData
 from novomodelo_bridge.comparators.version.adapter import (
     PARCEL_OF_COST_COLUMN,
     BaselineFrames,
     BaselineSlots,
     encode_baseline,
+    slack_side_values,
 )
-from novomodelo_bridge.comparators.version.alignment import AlignedPair
 from novomodelo_bridge.comparators.version.sides import SideInputs
 from novomodelo_bridge.core.units import MEAN_MONTH_HOURS
 from novomodelo_bridge.novomodelo.cost_categories import (
@@ -83,7 +84,7 @@ def _baseline(hydros: Sequence[dict] = (), buses: Sequence[dict] = ()) -> SideIn
 def _encode(
     frames: BaselineFrames | None = None,
     *,
-    pairs: Sequence[AlignedPair] = (),
+    bus_labels: Mapping[int, str] | None = None,
     cost_columns: Collection[str] = _COST_COLUMNS,
     balance_variables: Collection[str] = _BALANCE_VARIABLES,
     baseline: SideInputs | None = None,
@@ -91,7 +92,7 @@ def _encode(
     return encode_baseline(
         frames or BaselineFrames(),
         baseline or _baseline(),
-        pairs,
+        bus_labels or {},
         cost_columns=cost_columns,
         balance_variables=balance_variables,
     )
@@ -241,14 +242,6 @@ class TestSystemSeries:
 
     def test_the_frame_is_typed(self) -> None:
         assert _encode(self._frames())["nw_sin"].schema == _SIN_SCHEMA
-
-    def test_energy_sums_every_plant_whatever_the_pairs(self) -> None:
-        pairs = [AlignedPair("One", 1, 101)]
-
-        series = _by_stage(_encode(self._frames(), pairs=pairs)["nw_sin"])
-
-        assert series[(1, "ENA")] == pytest.approx(120.0)
-        assert series[(1, "EARMF")] == pytest.approx(4.0e6 / MEAN_MONTH_HOURS)
 
     def test_the_rows_follow_the_stages(self) -> None:
         frames = BaselineFrames(
@@ -403,13 +396,15 @@ class TestBusSeries:
 
 
 class TestNames:
-    def test_each_map_is_keyed_by_the_baseline_id(self) -> None:
+    def test_the_hydros_are_the_baselines_and_the_buses_the_paired_labels(
+        self,
+    ) -> None:
         baseline = _baseline(
             hydros=[{"id": 3, "name": "Furnas"}, {"id": 4, "name": "Itaipu"}],
-            buses=[{"id": 0, "name": "SUDESTE"}],
+            buses=[{"id": 0, "name": "SUDESTE"}, {"id": 9, "name": "IVAIPORA"}],
         )
 
-        slots = _encode(baseline=baseline)
+        slots = _encode(baseline=baseline, bus_labels={0: "SUDESTE"})
 
         assert slots["nw_hydro_names"] == {3: "Furnas", 4: "Itaipu"}
         assert slots["nw_bus_names"] == {0: "SUDESTE"}
@@ -429,37 +424,47 @@ class TestHydroSlacks:
             )
         )
 
-    def test_a_paired_plant_carries_the_candidate_id(self) -> None:
-        slacks = _encode(self._frames(), pairs=[AlignedPair("Furnas", 3, 103)])[
-            "nw_hydro_slacks"
-        ]
+    def test_every_baseline_plant_keeps_its_own_id(self) -> None:
+        slacks = _encode(self._frames())["nw_hydro_slacks"]
 
         assert slacks.schema == _SLACK_SCHEMA
         assert slacks.rows() == [
-            (103, 0, 10.0, 20.0, 30.0, 40.0),
-            (103, 1, 11.0, 21.0, 31.0, 41.0),
+            (3, 0, 10.0, 20.0, 30.0, 40.0),
+            (3, 1, 11.0, 21.0, 31.0, 41.0),
+            (5, 0, 10.0, 20.0, 30.0, 40.0),
+            (5, 1, 11.0, 21.0, 31.0, 41.0),
         ]
 
-    def test_an_unpaired_plant_has_no_row(self) -> None:
-        slacks = _encode(self._frames(), pairs=[AlignedPair("Furnas", 3, 103)])[
-            "nw_hydro_slacks"
-        ]
-
-        assert 5 not in slacks["entity_id"].to_list()
-
-    def test_each_plant_takes_its_own_pair(self) -> None:
-        pairs = [AlignedPair("Furnas", 3, 103), AlignedPair("Itaipu", 5, 7)]
-
-        slacks = _encode(self._frames(), pairs=pairs)["nw_hydro_slacks"]
-
-        assert slacks["entity_id"].to_list() == [103, 103, 7, 7]
-        assert slacks["stage_id"].to_list() == [0, 1, 0, 1]
-
-    def test_no_pair_leaves_the_frame_empty_and_typed(self) -> None:
+    def test_a_plant_of_the_baseline_only_gives_its_slacks_at_the_stages_and_bus(
+        self,
+    ) -> None:
         slacks = _encode(self._frames())["nw_hydro_slacks"]
 
-        assert slacks.is_empty()
-        assert slacks.schema == _SLACK_SCHEMA
+        values = slack_side_values(slacks, [CodedEntity(5, "Itaipu", 2)], [1])
+
+        assert [
+            (v.entity_id, v.stage, v.variable, v.side, v.value, v.bus) for v in values
+        ] == [
+            (5, 1, name, "reference", value, 2)
+            for name, value in sorted(
+                zip(_SLACK_COLUMNS, (11.0, 21.0, 31.0, 41.0), strict=True)
+            )
+        ]
+
+    def test_a_null_slack_gives_no_value(self) -> None:
+        frames = BaselineFrames(
+            hydro_means=_wide(
+                {"entity_id": [5], "stage_id": [0]},
+                evaporation_violation_pos_m3s=[0.5],
+            )
+        )
+        slacks = _encode(frames)["nw_hydro_slacks"]
+
+        values = slack_side_values(slacks, [CodedEntity(5, "Itaipu")], [0])
+
+        assert [(v.variable, v.value) for v in values] == [
+            ("evaporation_violation_pos_m3s", 0.5)
+        ]
 
     def test_a_null_slack_stays_null(self) -> None:
         frames = BaselineFrames(
@@ -469,11 +474,9 @@ class TestHydroSlacks:
             )
         )
 
-        slacks = _encode(frames, pairs=[AlignedPair("Furnas", 3, 103)])[
-            "nw_hydro_slacks"
-        ]
+        slacks = _encode(frames)["nw_hydro_slacks"]
 
-        assert slacks.rows() == [(103, 0, None, None, None, None)]
+        assert slacks.rows() == [(3, 0, None, None, None, None)]
 
     def test_a_slack_column_the_frame_lacks_is_null_never_zero(self) -> None:
         frames = BaselineFrames(
@@ -483,15 +486,13 @@ class TestHydroSlacks:
             )
         )
 
-        slacks = _encode(frames, pairs=[AlignedPair("Furnas", 3, 103)])[
-            "nw_hydro_slacks"
-        ]
+        slacks = _encode(frames)["nw_hydro_slacks"]
 
         assert slacks.schema == _SLACK_SCHEMA
-        assert slacks.rows() == [(103, 0, None, None, 0.5, None)]
+        assert slacks.rows() == [(3, 0, None, None, 0.5, None)]
 
     def test_an_empty_hydro_frame_gives_an_empty_typed_frame(self) -> None:
-        slacks = _encode(pairs=[AlignedPair("Furnas", 3, 103)])["nw_hydro_slacks"]
+        slacks = _encode()["nw_hydro_slacks"]
 
         assert slacks.is_empty()
         assert slacks.schema == _SLACK_SCHEMA
@@ -620,7 +621,7 @@ class TestEmptyBaseline:
             hydros=[{"id": 1, "name": "Furnas"}], buses=[{"id": 0, "name": "SE"}]
         )
 
-        slots = _encode(baseline=baseline)
+        slots = _encode(baseline=baseline, bus_labels={0: "SE"})
 
         assert slots["nw_hydro_names"] == {1: "Furnas"}
         assert slots["nw_bus_names"] == {0: "SE"}
@@ -671,11 +672,7 @@ class TestSlots:
         baseline = _baseline(
             hydros=[{"id": 3, "name": "Furnas"}], buses=[{"id": 7, "name": "SE"}]
         )
-        slots = _encode(
-            self._full_frames(),
-            pairs=[AlignedPair("Furnas", 3, 103)],
-            baseline=baseline,
-        )
+        slots = _encode(self._full_frames(), bus_labels={7: "SE"}, baseline=baseline)
 
         dataset = build_results_dataset([], PercentileData(**slots), 1e-2)
 
@@ -705,7 +702,7 @@ class TestSlots:
         }
         breakdown = dict(frames.cost_breakdown)
 
-        _encode(frames, pairs=[AlignedPair("Furnas", 3, 103)])
+        _encode(frames)
 
         for name, frame in before.items():
             assert getattr(frames, name).equals(frame), name

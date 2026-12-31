@@ -38,7 +38,6 @@ class TestDeckEntityNames:
         names = deck_entity_names(decomp_mini_case)
         case = EntityNames(
             hydros={code: name.lower() for code, name in names.hydros.items()},
-            thermals=dict(names.thermals),
             buses=dict(names.buses),
         )
 

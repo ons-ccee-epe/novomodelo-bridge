@@ -17,7 +17,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
 from typing import TYPE_CHECKING, Any, Self
 
-from novomodelo_bridge.comparators.version.alignment import NameAlignment
+from novomodelo_bridge.comparators.version.alignment import (
+    NameAlignment,
+    OneSidedNames,
+)
 from novomodelo_bridge.comparators.version.availability import Unavailable
 from novomodelo_bridge.comparators.version.convergence import (
     BoundsComparison,
@@ -48,8 +51,8 @@ class VersionFacts:
         baseline_label: The side's label, as ``side_labels`` gives it.
         candidate_label: As *baseline_label*.
         only_in_baseline: One key per aligned entity type, in the alignments'
-            order, each the stripped names only the baseline holds; ``[]`` when
-            none. An entity type that was not aligned has no key: its list was
+            order, each the names of the entities only the baseline holds; ``[]``
+            when none. An entity type that was not aligned has no key: its list was
             unusable, and the matching row of *unavailable* says so.
         only_in_candidate: As *only_in_baseline*, for the candidate.
         unavailable: One ``{"section", "column", "side"}`` per skipped item, as
@@ -109,7 +112,7 @@ def _kind(side: FinalBounds | None) -> str | None:
 def build_facts(
     baseline: SideInputs,
     candidate: SideInputs,
-    alignments: Sequence[NameAlignment],
+    alignments: Sequence[OneSidedNames | NameAlignment],
     unavailable: Sequence[Unavailable],
     bounds: BoundsComparison,
     labels: tuple[str, str],

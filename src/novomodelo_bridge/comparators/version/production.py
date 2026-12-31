@@ -6,7 +6,8 @@ A Novomodelo baseline has neither, so its planes are re-encoded into the source
 shape without loss and the grid is the intersection of the two cases' storage
 and turbined-flow ranges. The frames keep the shared schemas, with ``source``
 ``newave`` for the baseline and ``novomodelo`` for the candidate, as the charts read
-them. Plants that are not compared (fitted on one side only, unpaired, outside the
+them. A plant only one side has gets a metrics row with that side's plane counts
+alone. Other plants that are not compared (fitted on one side only, outside the
 ranges or the stages) leave no row and no Diagnostic; reader Diagnostics reach the
 enclosing sink tagged with the side.
 """
@@ -18,7 +19,11 @@ from dataclasses import dataclass
 
 import polars as pl
 
-from novomodelo_bridge.comparators.analyze import build_fpha_comparison
+from novomodelo_bridge.comparators.analyze import (
+    build_fpha_comparison,
+    one_sided_plant_metrics,
+)
+from novomodelo_bridge.comparators.code_alignment import Alignment
 from novomodelo_bridge.comparators.version.alignment import AlignedPair
 from novomodelo_bridge.comparators.version.sides import SideInputs, side_tagged
 from novomodelo_bridge.novomodelo.readers import (
@@ -198,16 +203,19 @@ def fpha_surface_comparison(
     candidate: SideInputs,
     hydro_pairs: Sequence[AlignedPair],
     stages: Sequence[int],
+    *,
+    plants: Alignment,
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
     """Read each side's fitted planes and hydro ranges and return
-    :func:`surface_frames` of them.
+    :func:`surface_frames` of them, ``metrics`` also holding the plane counts of
+    the *plants* only one side has, with their ``side``.
 
     A plane file that is present and unreadable raises
     :class:`~novomodelo_bridge.novomodelo.readers.NovomodeloReadError`.
     """
     baseline_planes, baseline_ranges = _read_planes_and_ranges(baseline)
     candidate_planes, candidate_ranges = _read_planes_and_ranges(candidate)
-    return surface_frames(
+    metrics, surface, spill = surface_frames(
         baseline_planes,
         candidate_planes,
         baseline_ranges,
@@ -215,3 +223,18 @@ def fpha_surface_comparison(
         hydro_pairs,
         stages,
     )
+    if baseline_planes is not None and candidate_planes is not None:
+        sides = (
+            planes.filter(pl.col("stage_id").is_in(list(stages))).select(
+                pl.col("hydro_id").alias("code"), pl.col("stage_id").alias("stage")
+            )
+            for planes in (baseline_planes, candidate_planes)
+        )
+        lone = [
+            frame
+            for frame in one_sided_plant_metrics(plants, *sides)
+            if not frame.is_empty()
+        ]
+        if lone:
+            metrics = pl.concat([metrics, *lone], how="diagonal")
+    return metrics, surface, spill

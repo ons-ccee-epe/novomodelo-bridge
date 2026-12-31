@@ -129,7 +129,7 @@ def _write_bounds(case_dir: Path) -> None:
     pq.write_table(
         pa.table(
             {
-                "hydro_id": pa.array([0, 0], type=pa.int32()),
+                "hydro_id": pa.array([1, 1], type=pa.int32()),
                 "stage_id": pa.array([0, 1], type=pa.int32()),
                 "water_withdrawal_m3s": pa.array([1.0, 2.0], type=pa.float64()),
             }
@@ -139,7 +139,7 @@ def _write_bounds(case_dir: Path) -> None:
     pq.write_table(
         pa.table(
             {
-                "line_id": pa.array([0, 0], type=pa.int32()),
+                "line_id": pa.array([1, 1], type=pa.int32()),
                 "stage_id": pa.array([0, 1], type=pa.int32()),
                 "block_id": pa.array([None, None], type=pa.int32()),
                 "direct_mw": pa.array([1000.0, 1000.0], type=pa.float64()),
@@ -164,7 +164,7 @@ def _write_generic_constraint(case_dir: Path, output: Path) -> None:
                 "GC0",
                 stage,
                 None,
-                "hydro_storage_final(id=0, block=all)",
+                "hydro_storage_final(id=1, block=all)",
                 1.0,
                 2.0e3,
                 None,

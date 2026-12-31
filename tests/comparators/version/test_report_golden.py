@@ -33,7 +33,6 @@ _BASELINE = SolvedCaseSpec(
 )
 _CANDIDATE = SolvedCaseSpec(
     load_stats=True,
-    id_offset=100,
     thermals=("GAS_A", "GAS_B"),
     fpha_planes=False,
     scale=1.1,

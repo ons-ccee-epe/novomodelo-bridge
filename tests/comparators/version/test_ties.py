@@ -1,10 +1,11 @@
 """Tests of ``comparators.version.ties`` over pairs of ``build_solved_case`` trees.
 
 ``system/lines.json`` and ``system/hydros.json`` are rewritten with ``json.dumps``
-to set the exchange costs and the plants that share buses. The baseline is built
-with ``id_offset`` 100 and the candidate with 1, so a mark read with the wrong
-side's ids misses. The mirrored view and the length invariant are read off the
-public shared functions, patched pass-through or faulty in the module under test.
+to set the exchange costs and the plants that share buses. A bus has one code per
+name on both sides; the baseline's lines and plants are numbered from 100 and the
+candidate's from 1, so a mark read with the wrong side's line ids misses. The
+mirrored view and the length invariant are read off the public shared functions,
+patched pass-through or faulty in the module under test.
 """
 
 from __future__ import annotations
@@ -53,6 +54,7 @@ _ENTITY_TYPES = {
     "thermals": "thermal",
 }
 _BASELINE_OFFSET = 100
+_BUS_CODES = {"SUDESTE": 1, "SE": 1, "SUL": 2, "NORTE": 3, "NORDESTE": 4}
 
 _Garble = Callable[[list[ResultComparison]], list[ResultComparison]]
 _Calls = list[tuple[list[ResultComparison], Path]]
@@ -72,7 +74,12 @@ def _case(
     first plant has unit groups on the buses of *plant*."""
     output = build_solved_case(
         tmp_path / side,
-        SolvedCaseSpec(buses=tuple(buses), lines=lines, id_offset=offset),
+        SolvedCaseSpec(
+            buses=tuple(buses),
+            lines=lines,
+            id_offset=offset,
+            bus_ids=tuple(_BUS_CODES[name_key(bus)] for bus in buses),
+        ),
     )
     path = output.parent / "system" / "lines.json"
     document = json.loads(path.read_text(encoding="utf-8"))
@@ -325,7 +332,7 @@ class TestSharedPlantBuses:
             result_row(
                 "bus",
                 "SUDESTE+SUL",
-                _BASELINE_OFFSET,
+                1,
                 1,
                 stage,
                 "net_import_mw",
@@ -338,14 +345,17 @@ class TestSharedPlantBuses:
         assert _codes(sink) == ["buses-share-plant", "buses-share-plant"]
         assert _prefixes(sink) == ["Baseline output", "Candidate output"]
 
-    def test_the_group_row_has_the_candidate_ids_under_the_baseline_name(
+    def test_a_renamed_bus_keeps_the_group_under_the_baseline_name(
         self, tmp_path: Path
     ) -> None:
         baseline = _baseline(
-            tmp_path, buses=("SUL", "SUDESTE", "NORTE"), lines=_CHAIN, plant=_PLANT
+            tmp_path,
+            buses=("SE", "SUL", "NORTE"),
+            lines=(("SE-S", "SE", "SUL"), ("S-N", "SUL", "NORTE")),
+            plant=("SE", "SUL"),
         )
         candidate = _candidate(tmp_path, lines=_CHAIN, plant=_PLANT)
-        rows = _bus_rows(baseline, candidate, _PLANT) + _line_rows(
+        rows = _bus_rows(candidate, candidate, _PLANT) + _line_rows(
             baseline, candidate, _CHAIN
         )
 
@@ -353,29 +363,8 @@ class TestSharedPlantBuses:
 
         group = result[len(rows) :]
         assert [(r.entity_name, r.newave_code, r.novomodelo_id) for r in group] == [
-            ("SUL+SUDESTE", 101, 1)
+            ("SE+SUL", 1, 1)
         ] * len(_STAGES)
-
-    def test_bus_names_are_compared_through_the_alignment_key(
-        self, tmp_path: Path
-    ) -> None:
-        spelled = ("sudeste", " Sul", "NORTE")
-        baseline = _baseline(
-            tmp_path,
-            buses=spelled,
-            lines=(("SE-S", spelled[0], spelled[1]), ("S-N", spelled[1], spelled[2])),
-            plant=_PLANT,
-        )
-        candidate = _candidate(tmp_path, lines=_CHAIN, plant=_PLANT)
-        rows = _bus_rows(baseline, candidate, _PLANT) + _line_rows(
-            baseline, candidate, _CHAIN
-        )
-
-        result, _ = _apply(baseline, candidate, rows)
-
-        assert [r.entity_name for r in result[len(rows) :]] == ["sudeste+ Sul"] * len(
-            _STAGES
-        )
 
     @pytest.mark.parametrize(
         ("shared_in", "prefix"),
@@ -471,7 +460,7 @@ class TestSharedPlantBuses:
             result_row(
                 "bus",
                 "SUDESTE+SUL",
-                _BASELINE_OFFSET,
+                1,
                 1,
                 0,
                 "net_import_mw",

@@ -52,7 +52,7 @@ from tests.novomodelo_output_builders import (
 
 _TOLERANCE = 0.05
 _SPEC = SolvedCaseSpec(load_stats=True)
-_CANDIDATE_OFFSET = 100
+_CANDIDATE_OFFSET = 1
 
 _BOUNDS_SCHEMA = {
     "side": pl.Utf8,
@@ -65,6 +65,7 @@ _BOUNDS_SCHEMA = {
 _FINDING_CODES = (
     "same-output-compared",
     "entity-one-sided",
+    "entity-renamed",
     "entity-name-duplicated",
     "stage-sets-differ",
     "section-unavailable",
@@ -187,7 +188,12 @@ def _variables(dataset: ComparisonDataset, entity_type: str) -> set[str]:
 
 
 def _write_constraint(
-    output: Path, *, constraint_id: int, hydro: int, coefficient: float = 1.0
+    output: Path,
+    *,
+    constraint_id: int,
+    hydro: int,
+    coefficient: float = 1.0,
+    names: Sequence[str] = ("RE_1",),
 ) -> None:
     path = case_dir_for(output) / "constraints" / "generic_constraints.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -196,12 +202,13 @@ def _write_constraint(
             {
                 "constraints": [
                     {
-                        "id": constraint_id,
-                        "name": "RE_1",
-                        "description": "RE_1 of the case",
+                        "id": constraint_id + position,
+                        "name": name,
+                        "description": f"{name} of the case",
                         "expression": f"hydro_storage_final(id={hydro})",
                         "slack": {"enabled": True},
                     }
+                    for position, name in enumerate(names)
                 ]
             }
         ),
@@ -211,8 +218,8 @@ def _write_constraint(
         output,
         [
             (
-                constraint_id,
-                "RE_1",
+                constraint_id + position,
+                name,
                 stage,
                 None,
                 f"hydro_storage_final(id={hydro}, block=all)",
@@ -220,6 +227,7 @@ def _write_constraint(
                 100.0,
                 None,
             )
+            for position, name in enumerate(names)
             for stage in (0, 1)
         ],
     )
@@ -308,21 +316,21 @@ class TestEqualRuns:
     ) -> None:
         assert facts_of(equal_runs.dataset).unavailable == _FIXTURE_UNAVAILABLE
 
-    def test_rows_pair_entities_by_name_whatever_their_ids(
-        self, equal_runs: _Run
+    def test_rows_pair_entities_by_case_id_whatever_their_names(
+        self, baseline_output: Path, tmp_path: Path
     ) -> None:
-        hydro = [
-            row
-            for row in equal_runs.dataset.render.results
-            if row.entity_type == "hydro"
-        ]
+        candidate = _candidate(tmp_path, hydros=("FURNAS NOVA", "ITAIPU"))
+
+        run = _compare(baseline_output, candidate)
 
         assert {
-            (row.entity_name, row.newave_code, row.novomodelo_id) for row in hydro
-        } == {
-            ("FURNAS", 1, 100),
-            ("ITAIPU", 2, 101),
-        }
+            (row.entity_name, row.newave_code, row.novomodelo_id)
+            for row in run.dataset.render.results
+            if row.entity_type == "hydro"
+        } == {("FURNAS", 1, 1), ("ITAIPU", 2, 2)}
+        assert _table_rows(run.sink, "entity-renamed") == [
+            [1, "FURNAS", "hydro", "FURNAS NOVA"]
+        ]
 
     def test_no_finding_is_emitted(self, equal_runs: _Run) -> None:
         findings = [code for code in _codes(equal_runs.sink) if code in _FINDING_CODES]
@@ -400,14 +408,14 @@ class TestEqualRuns:
             2: "ITAIPU",
         }
         assert render.nw_bus_names == {1: "SUDESTE", 2: "SUL"}
-        assert set(render.novomodelo_hydro_meta) == {100, 101}
-        assert set(render.novomodelo_bus_meta) == {100, 101}
-        assert render.novomodelo_bus_meta[100] == {"name": "SUDESTE", "has_load": True}
-        assert render.novomodelo_hydro_meta[100]["bus_ids"] == [100]
-        assert set(render.hydro["entity_id"]) == {100, 101}
-        assert set(render.thermal["entity_id"]) == {100}
-        assert set(render.line["entity_id"]) == {100}
-        assert [line["id"] for line in render.line_meta] == [100]
+        assert set(render.novomodelo_hydro_meta) == {1, 2}
+        assert set(render.novomodelo_bus_meta) == {1, 2}
+        assert render.novomodelo_bus_meta[1] == {"name": "SUDESTE", "has_load": True}
+        assert render.novomodelo_hydro_meta[1]["bus_ids"] == [1]
+        assert set(render.hydro["entity_id"]) == {1, 2}
+        assert set(render.thermal["entity_id"]) == {1}
+        assert set(render.line["entity_id"]) == {1}
+        assert [line["id"] for line in render.line_meta] == [1]
 
     def test_the_stage_offset_is_zero_and_the_last_stage_is_the_largest_common_one(
         self, equal_runs: _Run
@@ -566,7 +574,7 @@ class TestUnusableEntityLists:
         assert "thermal" not in facts.only_in_candidate
         assert "thermal" not in _entity_types(run.dataset)
         assert _table_rows(run.sink, "entity-one-sided") == [
-            ["hydro", "TUCURUI", "candidate"]
+            [3, "TUCURUI", "hydro", "candidate"]
         ]
 
     def test_the_unreadable_list_is_reported_once_with_its_side(
@@ -783,8 +791,8 @@ class TestRenderInputsOfUnavailableSections:
         run = _compare(baseline_output, candidate)
 
         assert run.dataset.render.novomodelo_bus_meta == {
-            100: {"name": "SUDESTE", "has_load": False},
-            101: {"name": "SUL", "has_load": False},
+            1: {"name": "SUDESTE", "has_load": False},
+            2: {"name": "SUL", "has_load": False},
         }
         assert run.dataset.render.bus.is_empty()
 
@@ -807,7 +815,7 @@ class TestRenderInputsOfUnavailableSections:
         run = _compare(baseline_output, candidate)
 
         assert "hydro" not in _entity_types(run.dataset)
-        assert set(run.dataset.render.novomodelo_hydro_means["entity_id"]) == {100, 101}
+        assert set(run.dataset.render.novomodelo_hydro_means["entity_id"]) == {1, 2}
         assert not run.dataset.render.nw_hydro_slacks.is_empty()
 
     def test_the_masked_hydro_rows_are_dropped_when_the_hydro_section_is_unavailable(
@@ -1106,29 +1114,104 @@ class TestEntitiesAndStages:
             "line": ["SE-S2"],
         }
         assert _table_rows(run.sink, "entity-one-sided") == [
-            ["hydro", "TUCURUI", "candidate"],
-            ["line", "SE-S2", "candidate"],
-            ["thermal", "GAS_B", "candidate"],
+            [3, "TUCURUI", "hydro", "candidate"],
+            [2, "SE-S2", "line", "candidate"],
+            [2, "GAS_B", "thermal", "candidate"],
         ]
         names = {row.entity_name for row in run.dataset.render.results}
         assert not names & {"TUCURUI", "GAS_B", "SE-S2"}
 
-    def test_a_name_used_twice_is_reported_and_left_out_of_the_rows(
+    def test_a_plant_of_one_side_keeps_its_values_apart_from_the_pairs(
+        self, tmp_path: Path
+    ) -> None:
+        baseline = _build(tmp_path, "baseline", hydros=("FURNAS", "ITAIPU", "TUCURUI"))
+        candidate = _candidate(tmp_path, thermals=("GAS_A", "GAS_B"))
+
+        dataset = _compare(baseline, candidate).dataset
+
+        lone = {
+            (v.entity_type, v.entity_id, v.entity_name, v.side)
+            for v in dataset.render.one_sided
+        }
+        assert lone == {
+            ("hydro", 3, "TUCURUI", "reference"),
+            ("thermal", 2, "GAS_B", "compared"),
+        }
+        assert {
+            "generation_mw",
+            "evaporation_violation_pos_m3s",
+        } <= {v.variable for v in dataset.render.one_sided if v.entity_type == "hydro"}
+        assert dataset.tidy.filter(pl.col("entity_name") == "TUCURUI")[
+            "source"
+        ].unique().to_list() == ["newave"]
+        assert dataset.tidy.filter(pl.col("entity_name") == "GAS_B")[
+            "source"
+        ].unique().to_list() == ["novomodelo"]
+        assert "TUCURUI" not in {row.entity_name for row in dataset.render.results}
+
+    def test_a_line_of_one_side_keeps_its_flows_under_its_own_side(
+        self, baseline_output: Path, tmp_path: Path
+    ) -> None:
+        candidate = _candidate(
+            tmp_path,
+            lines=(("SE-S", "SUDESTE", "SUL"), ("SE-S2", "SUDESTE", "SUL")),
+        )
+
+        dataset = _compare(baseline_output, candidate).dataset
+
+        flows = [v for v in dataset.render.one_sided if v.entity_type == "line"]
+        assert {(v.entity_id, v.entity_name, v.side) for v in flows} == {
+            (2, "SE-S2", "compared")
+        }
+        assert flows
+
+    def test_a_paired_bus_goes_by_the_baseline_name_on_both_sides(
+        self, tmp_path: Path
+    ) -> None:
+        baseline = _build(tmp_path, "baseline")
+        candidate = _candidate(
+            tmp_path,
+            buses=("SE", "S"),
+            lines=(("SE-S", "SE", "S"),),
+        )
+
+        dataset = _compare(baseline, candidate).dataset
+
+        assert set(dataset.render.nw_bus_names.values()) == {"SUDESTE", "SUL"}
+        assert {m["name"] for m in dataset.render.novomodelo_bus_meta.values()} == {
+            "SUDESTE",
+            "SUL",
+        }
+
+    def test_a_plant_name_used_twice_does_not_disturb_the_pairing(
         self, baseline_output: Path, tmp_path: Path
     ) -> None:
         candidate = _candidate(tmp_path, hydros=("FURNAS", "ITAIPU", " itaipu "))
 
         run = _compare(baseline_output, candidate)
 
-        assert _table_rows(run.sink, "entity-name-duplicated") == [
-            ["hydro", "ITAIPU, itaipu", "candidate"]
-        ]
-        hydro = {
-            row.entity_name
+        assert "entity-name-duplicated" not in _codes(run.sink)
+        assert facts_of(run.dataset).only_in_candidate["hydro"] == ["itaipu"]
+        assert {
+            (row.entity_name, row.newave_code, row.novomodelo_id)
             for row in run.dataset.render.results
             if row.entity_type == "hydro"
-        }
-        assert hydro == {"FURNAS"}
+        } == {("FURNAS", 1, 1), ("ITAIPU", 2, 2)}
+
+    def test_a_constraint_name_used_twice_is_reported_and_left_out_of_the_rows(
+        self, tmp_path: Path
+    ) -> None:
+        baseline = _build(tmp_path, "baseline")
+        candidate = _candidate(tmp_path)
+        _write_constraint(baseline, constraint_id=0, hydro=1)
+        _write_constraint(candidate, constraint_id=0, hydro=1, names=("RE_1", "re_1 "))
+
+        run = _compare(baseline, candidate)
+
+        assert _table_rows(run.sink, "entity-name-duplicated") == [
+            ["generic_constraint", "RE_1, re_1", "candidate"]
+        ]
+        assert "generic_constraint" not in _entity_types(run.dataset)
 
     def test_stage_counts_that_differ_compare_the_common_stages_only(
         self, tmp_path: Path
@@ -1235,19 +1318,21 @@ class TestFindings:
         baseline = _build(
             tmp_path,
             "baseline",
-            hydros=("FURNAS", "ITAIPU", "itaipu"),
+            hydros=("FURNAS", "ITAIPU"),
             stages=3,
             iterations=3,
         )
         candidate = _candidate(
             tmp_path,
-            hydros=("FURNAS", "TUCURUI"),
+            hydros=("FURNAS", "TUCURUI", "SERRA"),
             stages=2,
             iterations=4,
             upper_bound_kind="exact",
             fpha_planes=False,
         )
-        _write_constraint(baseline, constraint_id=0, hydro=1)
+        _write_constraint(
+            baseline, constraint_id=0, hydro=1, names=("RE_1", "RE_2", "re_2 ")
+        )
         _write_constraint(
             candidate, constraint_id=5, hydro=_CANDIDATE_OFFSET, coefficient=2.0
         )
@@ -1258,6 +1343,7 @@ class TestFindings:
         assert counts == {
             "same-output-compared": 0,
             "entity-one-sided": 1,
+            "entity-renamed": 1,
             "entity-name-duplicated": 1,
             "stage-sets-differ": 1,
             "section-unavailable": 1,
@@ -1268,7 +1354,9 @@ class TestFindings:
 
     def test_the_findings_follow_the_order_of_the_report(self, tmp_path: Path) -> None:
         baseline = _build(tmp_path, "baseline", stages=3, iterations=3)
-        candidate = _candidate(tmp_path, stages=2, iterations=4, thermals=("GAS_B",))
+        candidate = _candidate(
+            tmp_path, stages=2, iterations=4, thermals=("GAS_B", "GAS_C")
+        )
         drop_column(candidate, _EXCHANGES, "net_flow_mw")
 
         run = _compare(baseline, candidate)
@@ -1276,6 +1364,7 @@ class TestFindings:
         emitted = [code for code in _codes(run.sink) if code in _FINDING_CODES]
         assert emitted == [
             "entity-one-sided",
+            "entity-renamed",
             "stage-sets-differ",
             "section-unavailable",
             "iteration-counts-differ",

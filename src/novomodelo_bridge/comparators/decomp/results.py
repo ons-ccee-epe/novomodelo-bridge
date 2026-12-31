@@ -3010,24 +3010,17 @@ class _VerbatimReadFields(TypedDict):
     thermal: pl.DataFrame
 
 
-def _without_hydros(frame: pl.DataFrame, codes: Collection[int]) -> pl.DataFrame:
-    if not codes or frame.is_empty():
-        return frame
-    return frame.filter(~pl.col("entity_id").is_in(list(codes)))
-
-
 def _verbatim_read_fields(
     decomp_dir: Path,
     novomodelo_output_dir: Path,
     *,
-    idle_hydros: Collection[int],
     bus_labels: Mapping[int, str],
 ) -> _VerbatimReadFields:
     """The percentile bands, the Convergence overlay, the Energy Balance
     novomodelo-side frames and the plant bounds.
 
-    The hydro frames leave out *idle_hydros*, as the comparison does, and a
-    paired bus goes by its label.
+    The hydro frames keep the ``NW`` plants, which are compared with nothing:
+    the case's system sums count their inflow. A paired bus goes by its label.
     """
     plant_bounds = read_novomodelo_plant_bounds(novomodelo_output_dir)
     bus_meta = novomodelo_readers.read_novomodelo_bus_metadata(novomodelo_output_dir)
@@ -3046,9 +3039,8 @@ def _verbatim_read_fields(
             novomodelo_output_dir
         ),
         "novomodelo_bus_meta": bus_meta,
-        "novomodelo_hydro_means": _without_hydros(
-            novomodelo_readers.read_novomodelo_hydro_means(novomodelo_output_dir),
-            idle_hydros,
+        "novomodelo_hydro_means": novomodelo_readers.read_novomodelo_hydro_means(
+            novomodelo_output_dir
         ),
         "novomodelo_thermal_means": novomodelo_readers.read_novomodelo_thermal_means(
             novomodelo_output_dir
@@ -3056,10 +3048,8 @@ def _verbatim_read_fields(
         "line": novomodelo_readers.read_novomodelo_line_percentiles(
             novomodelo_output_dir
         ),
-        "hydro": _without_hydros(
-            _novomodelo_hydro_percentiles(novomodelo_output_dir), idle_hydros
-        ),
-        "novomodelo_hydro_bounds": _without_hydros(plant_bounds.hydro, idle_hydros),
+        "hydro": _novomodelo_hydro_percentiles(novomodelo_output_dir),
+        "novomodelo_hydro_bounds": plant_bounds.hydro,
         "novomodelo_thermal_bounds": plant_bounds.thermal,
         "thermal": novomodelo_readers.read_novomodelo_thermal_percentiles(
             novomodelo_output_dir
@@ -3226,7 +3216,6 @@ def build_decomp_dataset(
         **_verbatim_read_fields(
             decomp_dir,
             novomodelo_output_dir,
-            idle_hydros=id_map.idle_hydro_codes,
             bus_labels=_pair_labels(aligned.alignment.buses),
         ),
         **operating_point_fields(operating_points),

@@ -1474,8 +1474,8 @@ class TestGnlThermalGeneration:
         }
 
 
-class TestIdleHydrosLeaveTheHydroFrames:
-    def test_bands_means_and_bounds_hold_the_compared_plants_only(
+class TestVerbatimReadFields:
+    def test_hydro_frames_keep_every_plant_and_a_paired_bus_takes_its_label(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         readers = "novomodelo_bridge.comparators.decomp.results.novomodelo_readers"
@@ -1503,10 +1503,8 @@ class TestIdleHydrosLeaveTheHydroFrames:
             lambda *_: SimpleNamespace(hydro=frame, thermal=pl.DataFrame()),
         )
 
-        fields = _verbatim_read_fields(
-            tmp_path, tmp_path, idle_hydros=(50,), bus_labels={1: "SE"}
-        )
+        fields = _verbatim_read_fields(tmp_path, tmp_path, bus_labels={1: "SE"})
 
         for key in ("novomodelo_hydro_means", "hydro", "novomodelo_hydro_bounds"):
-            assert fields[key]["entity_id"].to_list() == [10], key
+            assert fields[key]["entity_id"].to_list() == [10, 50], key
         assert fields["novomodelo_bus_meta"] == {1: {"name": "SE"}}

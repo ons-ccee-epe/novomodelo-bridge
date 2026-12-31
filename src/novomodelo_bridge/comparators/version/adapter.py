@@ -19,7 +19,8 @@ from typing import TypedDict
 
 import polars as pl
 
-from novomodelo_bridge.comparators.version.alignment import AlignedPair
+from novomodelo_bridge.comparators.code_alignment import REFERENCE, CodedEntity
+from novomodelo_bridge.comparators.model import SideValue, side_values
 from novomodelo_bridge.comparators.version.sides import SideInputs
 from novomodelo_bridge.core.units import MEAN_MONTH_HOURS
 
@@ -262,25 +263,27 @@ def _bus_series(
     )
 
 
-def _names(entries: Sequence[dict]) -> dict[int, str]:
-    return {entry["id"]: entry["name"] for entry in entries}
-
-
-def _hydro_slacks(
-    hydro_means: pl.DataFrame, hydro_pairs: Sequence[AlignedPair]
-) -> pl.DataFrame:
+def _hydro_slacks(hydro_means: pl.DataFrame) -> pl.DataFrame:
     if hydro_means.is_empty():
         return pl.DataFrame(schema=_HYDRO_SLACK_SCHEMA)
-    candidate_ids = {pair.baseline_id: pair.candidate_id for pair in hydro_pairs}
-    return (
-        hydro_means.filter(pl.col("entity_id").is_in(list(candidate_ids)))
-        .with_columns(
-            pl.col("entity_id").replace_strict(candidate_ids, return_dtype=pl.Int64)
-        )
-        .match_to_schema(
-            _HYDRO_SLACK_SCHEMA, missing_columns="insert", extra_columns="ignore"
-        )
+    return hydro_means.match_to_schema(
+        _HYDRO_SLACK_SCHEMA, missing_columns="insert", extra_columns="ignore"
     )
+
+
+def slack_side_values(
+    slacks: pl.DataFrame, plants: Sequence[CodedEntity], stages: Collection[int]
+) -> list[SideValue]:
+    """The slacks at *stages* of the *plants* only the baseline has, which the
+    per-bus slack charts place at each plant's own bus."""
+    values = {
+        (row["entity_id"], row["stage_id"], column): row[column]
+        for row in slacks.iter_rows(named=True)
+        if row["stage_id"] in stages
+        for column in _SLACK_COLUMNS
+        if row[column] is not None
+    }
+    return side_values("hydro", plants, values, REFERENCE)
 
 
 def _iteration_timing(iteration_timing: pl.DataFrame) -> pl.DataFrame:
@@ -310,7 +313,7 @@ def _stage_timing(training_seconds: float) -> dict[str, float]:
 def encode_baseline(
     frames: BaselineFrames,
     baseline: SideInputs,
-    hydro_pairs: Sequence[AlignedPair],
+    bus_labels: Mapping[int, str],
     *,
     cost_columns: Collection[str],
     balance_variables: Collection[str],
@@ -322,9 +325,9 @@ def encode_baseline(
 
     Args:
         frames: What the baseline's readers returned.
-        baseline: Read for its ``hydros`` and ``buses`` name maps only.
-        hydro_pairs: The hydro alignment; ``nw_hydro_slacks`` keeps the paired
-            plants and carries each one's candidate id as ``entity_id``.
+        baseline: Read for its ``hydros`` name map only.
+        bus_labels: The name of each paired bus by id, which fills
+            ``nw_bus_names``.
         cost_columns: Cleared variables of the ``costs`` section; a cost column,
             ``immediate_cost`` or ``future_cost`` outside it fills no slot.
         balance_variables: Cleared variables of the ``energy-balance`` section.
@@ -343,9 +346,9 @@ def encode_baseline(
         "nw_net_load": _bus_series(
             frames.bus_aggregates, _NET_LOAD_VARIABLES, balance_variables
         ),
-        "nw_bus_names": _names(baseline.buses),
-        "nw_hydro_names": _names(baseline.hydros),
-        "nw_hydro_slacks": _hydro_slacks(frames.hydro_means, hydro_pairs),
+        "nw_bus_names": dict(bus_labels),
+        "nw_hydro_names": {hydro["id"]: hydro["name"] for hydro in baseline.hydros},
+        "nw_hydro_slacks": _hydro_slacks(frames.hydro_means),
         "nw_tim_iterations": _iteration_timing(frames.iteration_timing),
         "nw_tim_stages": _stage_timing(frames.training_seconds),
     }

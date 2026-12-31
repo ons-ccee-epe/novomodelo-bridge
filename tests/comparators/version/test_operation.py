@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import itertools
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NoReturn
@@ -19,12 +19,19 @@ from typing import NoReturn
 import polars as pl
 import pytest
 
+from novomodelo_bridge.comparators.code_alignment import (
+    Alignment,
+    CodedEntity,
+    CodePair,
+    LineAlignment,
+    LineEnds,
+    LinePair,
+)
 from novomodelo_bridge.comparators.model import ResultComparison
 from novomodelo_bridge.comparators.version import operation
 from novomodelo_bridge.comparators.version.alignment import (
-    AlignedPair,
-    NameAlignment,
-    align_by_name,
+    SideAlignment,
+    align_sides,
 )
 from novomodelo_bridge.comparators.version.availability import (
     SectionAvailability,
@@ -33,6 +40,7 @@ from novomodelo_bridge.comparators.version.availability import (
 )
 from novomodelo_bridge.comparators.version.operation import (
     ROW_GROUPS,
+    one_sided_values,
     operation_rows,
     operation_variables,
     read_operation_frames,
@@ -96,7 +104,7 @@ _SLACKS = (
     "water_withdrawal_violation_neg_m3s",
 )
 _BUS_IDS = {"SUDESTE": 1, "SUL": 2, "NORTE": 3, "ABSENT": 9}
-_Ends = tuple[str | None, str | None]
+_Ends = tuple[str, str]
 
 
 def _available(section: str, *variables: str) -> SectionAvailability:
@@ -132,40 +140,68 @@ def _frame(
     )
 
 
-def _side(
-    side: str,
-    *,
-    offset: int = 0,
-    lines: Sequence[_Ends] = (),
-    bus_spellings: Sequence[str] = ("SUDESTE", "SUL", "NORTE"),
-) -> SideInputs:
-    """A side with the buses of *bus_spellings* and one line per entry of *lines*,
-    named ``L<position>``; an end that is ``None`` or ``ABSENT`` has no bus."""
-    entries: list[dict[str, object]] = []
-    for position, ends in enumerate(lines):
-        line: dict[str, object] = {"id": offset + position, "name": f"L{position}"}
-        for key, end in zip(("source_bus_id", "target_bus_id"), ends, strict=True):
-            if end is not None:
-                line[key] = offset + _BUS_IDS[end]
-        entries.append(line)
+def _side(side: str, *, offset: int = 0, lines: Sequence[_Ends] = ()) -> SideInputs:
+    """A side with three buses and one line per entry of *lines*, named
+    ``L<position>`` and numbered from *offset*; ``ABSENT`` is no bus of the side."""
     return SideInputs(
         side=side,
         output_dir=Path("unused"),
         version=None,
         hydros=[],
         buses=[
-            {"id": offset + _BUS_IDS[name.strip().upper()], "name": name}
-            for name in bus_spellings
+            {"id": _BUS_IDS[name], "name": name} for name in ("SUDESTE", "SUL", "NORTE")
         ],
         thermals=[],
-        lines=entries,
+        lines=[
+            {
+                "id": offset + position,
+                "name": f"L{position}",
+                "source_bus_id": _BUS_IDS[source],
+                "target_bus_id": _BUS_IDS[target],
+            }
+            for position, (source, target) in enumerate(lines)
+        ],
         risk_aversion={},
         partitions={},
     )
 
 
-def _alignment(entity_type: str, *pairs: AlignedPair) -> NameAlignment:
-    return NameAlignment(entity_type, pairs, (), (), ())
+def _entities(entity_type: str, pairs: Sequence[tuple[int, str]]) -> Alignment:
+    return Alignment(
+        entity_type,
+        tuple(
+            CodePair(code, CodedEntity(code, name), CodedEntity(code, name))
+            for code, name in pairs
+        ),
+        (),
+        (),
+    )
+
+
+def _aligned(
+    *,
+    hydro: Sequence[tuple[int, str]] = (),
+    bus: Sequence[tuple[int, str]] = (),
+    thermal: Sequence[tuple[int, str]] | None = None,
+    line: Sequence[tuple[str, int, int]] = (),
+) -> SideAlignment:
+    """Plant and bus pairs as ``(code, name)``, line pairs as ``(name, baseline
+    code, candidate code)``."""
+    return SideAlignment(
+        hydros=_entities("hydro", hydro),
+        buses=_entities("bus", bus),
+        thermals=None if thermal is None else _entities("thermal", thermal),
+        lines=LineAlignment(
+            tuple(
+                LinePair(
+                    LineEnds(ours, name, 1, 2), LineEnds(theirs, name, 1, 2), False
+                )
+                for name, ours, theirs in line
+            ),
+            (),
+            (),
+        ),
+    )
 
 
 def _loud(sink: Sequence[dx.Diagnostic]) -> list[dx.Diagnostic]:
@@ -277,22 +313,6 @@ class _Run:
     diagnostics: list[dx.Diagnostic]
 
 
-def _alignments(
-    baseline: SideInputs, candidate: SideInputs
-) -> dict[str, NameAlignment]:
-    lists = {
-        "hydro": (baseline.hydros, candidate.hydros),
-        "bus": (baseline.buses, candidate.buses),
-        "thermal": (baseline.thermals, candidate.thermals),
-        "line": (baseline.lines, candidate.lines),
-    }
-    return {
-        entity_type: align_by_name(entity_type, ours, theirs)
-        for entity_type, (ours, theirs) in lists.items()
-        if ours is not None and theirs is not None
-    }
-
-
 def _availability(side: SideInputs) -> dict[str, frozenset[str] | None]:
     return with_entity_lists(side.partitions, side.usable_entity_lists)
 
@@ -312,11 +332,9 @@ def _run(
         baseline_frames = read_operation_frames(baseline, variables)
         candidate_frames = read_operation_frames(candidate, variables)
         rows = operation_rows(
-            baseline,
-            candidate,
             baseline_frames,
             candidate_frames,
-            _alignments(baseline, candidate),
+            align_sides(baseline, candidate),
             variables,
             stages,
         )
@@ -337,20 +355,23 @@ def _variables_of(rows: Sequence[ResultComparison]) -> set[tuple[str, str]]:
 
 
 class TestSolvedCases:
-    def test_identical_runs_with_distinct_ids_differ_by_exactly_zero(
+    def test_identical_runs_with_distinct_line_ids_differ_by_exactly_zero(
         self, tmp_path: Path
     ) -> None:
-        baseline, candidate = _pair(tmp_path, _FULL, replace(_FULL, id_offset=100))
+        renumbered_lines = replace(
+            _FULL, id_offset=100, hydro_ids=(1, 2), thermal_ids=(1,), bus_ids=(1, 2)
+        )
+        baseline, candidate = _pair(tmp_path, _FULL, renumbered_lines)
 
         run = _run(baseline, candidate)
 
         assert run.rows
         assert {row.abs_diff for row in run.rows} == {0.0}
         assert {
-            row.novomodelo_id - row.newave_code
+            (row.entity_type, row.novomodelo_id - row.newave_code)
             for row in run.rows
             if row.entity_type != "system_spillage"
-        } == {99}
+        } == {("hydro", 0), ("thermal", 0), ("bus", 0), ("line", 99)}
         assert {
             (row.newave_code, row.novomodelo_id)
             for row in run.rows
@@ -820,18 +841,12 @@ class TestOperationRows:
         self,
         baseline_frames: Mapping[str, pl.DataFrame],
         candidate_frames: Mapping[str, pl.DataFrame],
-        alignments: Mapping[str, NameAlignment],
+        alignment: SideAlignment,
         variables: Mapping[str, Sequence[str]],
         stages: Sequence[int] = _STAGES,
     ) -> list[ResultComparison]:
         return operation_rows(
-            _side("baseline"),
-            _side("candidate", offset=10),
-            baseline_frames,
-            candidate_frames,
-            alignments,
-            variables,
-            stages,
+            baseline_frames, candidate_frames, alignment, variables, stages
         )
 
     def test_a_withdrawal_target_in_one_run_only_differs_from_zero(
@@ -849,7 +864,7 @@ class TestOperationRows:
         rows = self._rows(
             {"hydro": baseline},
             {"hydro": candidate},
-            {"hydro": _alignment("hydro", AlignedPair("A", 0, 0))},
+            _aligned(hydro=[(0, "A")]),
             {"hydro": ("withdrawal_m3s",)},
         )
 
@@ -863,13 +878,13 @@ class TestOperationRows:
             "bus": _flows(1, spot_price=[100.0, 110.0], net_import_mw=[None, 20.0])
         }
         candidate = {
-            "bus": _flows(11, spot_price=[100.0, 110.0], net_import_mw=[5.0, 20.0])
+            "bus": _flows(1, spot_price=[100.0, 110.0], net_import_mw=[5.0, 20.0])
         }
 
         rows = self._rows(
             baseline,
             candidate,
-            {"bus": _alignment("bus", AlignedPair("SUDESTE", 1, 11))},
+            _aligned(bus=[(1, "SUDESTE")]),
             {"bus": ("spot_price", "net_import_mw")},
         )
 
@@ -887,7 +902,7 @@ class TestOperationRows:
         rows = self._rows(
             {"system_spillage": frame},
             {"system_spillage": frame},
-            {},
+            _aligned(),
             {"system_spillage": ("spill_energy_total_mw",)},
         )
 
@@ -914,7 +929,7 @@ class TestOperationRows:
         rows = self._rows(
             inputs["baseline"],
             inputs["candidate"],
-            {"thermal": _alignment("thermal", AlignedPair("GAS_A", 1, 1))},
+            _aligned(thermal=[(1, "GAS_A")]),
             inputs["variables"],
         )
 
@@ -930,7 +945,7 @@ class TestOperationRows:
         rows = self._rows(
             frames,
             frames,
-            {},
+            _aligned(),
             {
                 "thermal": ("generation_mw",),
                 "system_spillage": ("spill_energy_total_mw",),
@@ -954,29 +969,23 @@ class TestOperationRows:
             "thermal": ("generation_mw",),
             "hydro": ("generation_mw",),
         }
-        alignments = {
-            entity_type: _alignment(entity_type, AlignedPair("A", 0, 0))
-            for entity_type in ("line", "bus", "thermal", "hydro")
-        }
-        sides = (
-            _side("baseline", lines=[("SUDESTE", "SUL")]),
-            _side("candidate", lines=[("SUDESTE", "SUL")]),
+        alignment = _aligned(
+            hydro=[(0, "A")], bus=[(0, "A")], thermal=[(0, "A")], line=[("A", 0, 0)]
         )
 
-        rows = operation_rows(*sides, frames, frames, alignments, variables, (0,))
+        rows = operation_rows(frames, frames, alignment, variables, (0,))
 
         assert _types_in_order(rows) == list(ROW_GROUPS)
 
-    def test_a_pair_reads_each_side_by_its_own_id(self) -> None:
-        baseline = {"thermal": _frame([1, 2], [0, 0], generation_mw=[100.0, 200.0])}
-        candidate = {"thermal": _frame([11, 12], [0, 0], generation_mw=[200.0, 100.0])}
-        pairs = (AlignedPair("A", 1, 12), AlignedPair("B", 2, 11))
+    def test_a_line_pair_reads_each_side_by_its_own_id(self) -> None:
+        baseline = {"line": _frame([1, 2], [0, 0], net_flow_mw=[100.0, 200.0])}
+        candidate = {"line": _frame([11, 12], [0, 0], net_flow_mw=[200.0, 100.0])}
 
         rows = self._rows(
             baseline,
             candidate,
-            {"thermal": _alignment("thermal", *pairs)},
-            {"thermal": ("generation_mw",)},
+            _aligned(line=[("A", 1, 12), ("B", 2, 11)]),
+            {"line": ("net_flow_mw",)},
             (0,),
         )
 
@@ -991,8 +1000,8 @@ class TestOperationRows:
         with pytest.raises(ValueError, match="thermal"):
             self._rows(
                 {"thermal": repeated},
-                {"thermal": _frame([11], [0], generation_mw=[100.0])},
-                {"thermal": _alignment("thermal", AlignedPair("A", 1, 11))},
+                {"thermal": _frame([1], [0], generation_mw=[100.0])},
+                _aligned(thermal=[(1, "A")]),
                 {"thermal": ("generation_mw",)},
                 (0,),
             )
@@ -1002,23 +1011,85 @@ _SE_S: _Ends = ("SUDESTE", "SUL")
 _S_SE: _Ends = ("SUL", "SUDESTE")
 
 
-def _line_row(
-    baseline: SideInputs,
-    candidate: SideInputs,
-    baseline_flows: Sequence[float | None],
-    candidate_flows: Sequence[float | None],
-    pairs: Sequence[AlignedPair],
+def _line_rows(
+    baseline_lines: Sequence[_Ends],
+    candidate_lines: Sequence[_Ends],
+    baseline_frame: pl.DataFrame,
+    candidate_frame: pl.DataFrame,
+    stages: Collection[int] = (0,),
 ) -> list[ResultComparison]:
-    count = len(baseline_flows)
+    """The line rows of two sides numbered 0 up and 10 up."""
     return operation_rows(
-        baseline,
-        candidate,
-        {"line": _frame([0] * count, range(count), net_flow_mw=baseline_flows)},
-        {"line": _frame([10] * count, range(count), net_flow_mw=candidate_flows)},
-        {"line": _alignment("line", *pairs)},
+        {"line": baseline_frame},
+        {"line": candidate_frame},
+        align_sides(
+            _side("baseline", lines=baseline_lines),
+            _side("candidate", offset=10, lines=candidate_lines),
+        ),
         {"line": ("net_flow_mw",)},
-        range(count),
+        stages,
     )
+
+
+class TestOneSidedValues:
+    def test_a_lone_entity_is_read_from_its_own_side_and_a_paired_gap_is_unmatched(
+        self,
+    ) -> None:
+        hydros = Alignment(
+            "hydro",
+            (CodePair(1, CodedEntity(1, "A"), CodedEntity(1, "A")),),
+            (CodedEntity(2, "B"),),
+            (),
+        )
+        alignment = SideAlignment(
+            hydros=hydros,
+            buses=_entities("bus", []),
+            thermals=None,
+            lines=None,
+        )
+        baseline = {
+            "hydro": _frame([1, 1, 2], [0, 1, 0], generation_mw=[5.0, None, 7.0])
+        }
+        candidate = {"hydro": _frame([1, 1], [0, 1], generation_mw=[5.5, 6.5])}
+
+        lone, unmatched = one_sided_values(
+            baseline,
+            candidate,
+            alignment,
+            {"hydro": ("generation_mw",)},
+            _STAGES,
+        )
+
+        assert [(v.entity_id, v.stage, v.side, v.value) for v in lone] == [
+            (2, 0, "reference", 7.0)
+        ]
+        assert [(v.entity_id, v.stage, v.side, v.value) for v in unmatched] == [
+            (1, 1, "compared", 6.5)
+        ]
+
+    def test_a_line_of_one_side_keeps_that_sides_flow_direction(self) -> None:
+        alignment = SideAlignment(
+            hydros=_entities("hydro", []),
+            buses=_entities("bus", []),
+            thermals=None,
+            lines=LineAlignment(
+                (), (LineEnds(3, "L3", 1, 2),), (LineEnds(4, "L4", 2, 1),)
+            ),
+        )
+
+        lone, unmatched = one_sided_values(
+            {"line": _frame([3], [0], net_flow_mw=[-40.0])},
+            {"line": _frame([4], [0], net_flow_mw=[25.0])},
+            alignment,
+            {"line": ("net_flow_mw",)},
+            _STAGES,
+        )
+
+        assert [(v.entity_name, v.side, v.value) for v in lone] == [
+            ("L3", "reference", -40.0),
+            ("L4", "compared", 25.0),
+        ]
+        assert unmatched == []
 
 
 class TestLineDirection:
@@ -1027,76 +1098,50 @@ class TestLineDirection:
         [
             pytest.param(_SE_S, _S_SE, -300.0, id="exchanged"),
             pytest.param(_SE_S, _SE_S, 300.0, id="same-direction"),
-            pytest.param(_SE_S, ("SUDESTE", "NORTE"), 300.0, id="other-target"),
-            pytest.param(_SE_S, ("NORTE", "SUDESTE"), 300.0, id="other-source"),
             pytest.param(("SUL", "SUL"), ("SUL", "SUL"), 300.0, id="same-bus"),
-            pytest.param(
-                (None, "SUL"), ("SUL", "SUDESTE"), 300.0, id="no-baseline-source"
-            ),
-            pytest.param(
-                ("SUDESTE", "SUL"), ("SUL", None), 300.0, id="no-candidate-target"
-            ),
-            pytest.param((None, "SUL"), ("SUL", None), 300.0, id="missing-ends-mirror"),
-            pytest.param(
-                ("SUDESTE", "ABSENT"), ("ABSENT", "SUDESTE"), 300.0, id="unknown-bus"
-            ),
         ],
     )
-    def test_only_a_line_whose_known_ends_are_exchanged_has_its_baseline_negated(
+    def test_only_a_line_whose_ends_are_exchanged_has_its_baseline_negated(
         self, baseline_ends: _Ends, candidate_ends: _Ends, baseline_value: float
     ) -> None:
-        baseline = _side("baseline", lines=[baseline_ends])
-        candidate = _side("candidate", offset=10, lines=[candidate_ends])
-
-        (row,) = _line_row(
-            baseline, candidate, [300.0], [-300.0], [AlignedPair("L0", 0, 10)]
+        (row,) = _line_rows(
+            [baseline_ends],
+            [candidate_ends],
+            _frame([0], [0], net_flow_mw=[300.0]),
+            _frame([10], [0], net_flow_mw=[-300.0]),
         )
 
         assert (row.newave_value, row.novomodelo_value) == (baseline_value, -300.0)
 
-    def test_an_exchanged_line_agrees_with_the_candidate(self) -> None:
-        baseline = _side("baseline", lines=[_SE_S])
-        candidate = _side("candidate", offset=10, lines=[_S_SE])
-
-        (row,) = _line_row(
-            baseline, candidate, [300.0], [-300.0], [AlignedPair("L0", 0, 10)]
+    @pytest.mark.parametrize(
+        "candidate_ends",
+        [
+            pytest.param(("SUDESTE", "NORTE"), id="other-bus"),
+            pytest.param(("SUDESTE", "ABSENT"), id="unknown-bus"),
+        ],
+    )
+    def test_a_line_between_other_buses_builds_no_row(
+        self, candidate_ends: _Ends
+    ) -> None:
+        rows = _line_rows(
+            [_SE_S],
+            [candidate_ends],
+            _frame([0], [0], net_flow_mw=[300.0]),
+            _frame([10], [0], net_flow_mw=[300.0]),
         )
 
-        assert (row.newave_value, row.novomodelo_value, row.abs_diff) == (
-            -300.0,
-            -300.0,
-            0.0,
-        )
-
-    def test_the_bus_names_are_compared_by_their_name_key(self) -> None:
-        baseline = _side(
-            "baseline", lines=[_SE_S], bus_spellings=("sudeste ", "Sul", "NORTE")
-        )
-        candidate = _side("candidate", offset=10, lines=[_S_SE])
-
-        (row,) = _line_row(
-            baseline, candidate, [300.0], [-300.0], [AlignedPair("L0", 0, 10)]
-        )
-
-        assert row.newave_value == -300.0
+        assert rows == []
 
     def test_the_negation_follows_the_pair_and_leaves_the_other_lines_and_the_candidate(
         self,
     ) -> None:
-        baseline = _side("baseline", lines=[_SE_S, _SE_S])
-        candidate = _side("candidate", offset=10, lines=[_SE_S, _S_SE])
-        pairs = [AlignedPair("L0", 0, 10), AlignedPair("L1", 1, 11)]
         baseline_frame = _frame([0, 1], [0, 0], net_flow_mw=[300.0, 50.0])
-        candidate_frame = _frame([10, 11], [0, 0], net_flow_mw=[300.0, -50.0])
 
-        rows = operation_rows(
-            baseline,
-            candidate,
-            {"line": baseline_frame},
-            {"line": candidate_frame},
-            {"line": _alignment("line", *pairs)},
-            {"line": ("net_flow_mw",)},
-            (0,),
+        rows = _line_rows(
+            [_SE_S, ("SUDESTE", "NORTE")],
+            [_SE_S, ("NORTE", "SUDESTE")],
+            baseline_frame,
+            _frame([10, 11], [0, 0], net_flow_mw=[300.0, -50.0]),
         )
 
         assert [(r.entity_name, r.newave_value, r.novomodelo_value) for r in rows] == [
@@ -1108,15 +1153,12 @@ class TestLineDirection:
     def test_the_negation_covers_every_stage_and_keeps_a_missing_flow_missing(
         self,
     ) -> None:
-        baseline = _side("baseline", lines=[_SE_S])
-        candidate = _side("candidate", offset=10, lines=[_S_SE])
-
-        rows = _line_row(
-            baseline,
-            candidate,
-            [300.0, None, 0.0],
-            [-300.0, -5.0, 0.0],
-            [AlignedPair("L0", 0, 10)],
+        rows = _line_rows(
+            [_SE_S],
+            [_S_SE],
+            _frame([0] * 3, range(3), net_flow_mw=[300.0, None, 0.0]),
+            _frame([10] * 3, range(3), net_flow_mw=[-300.0, -5.0, 0.0]),
+            range(3),
         )
 
         assert [(row.stage, row.newave_value) for row in rows] == [

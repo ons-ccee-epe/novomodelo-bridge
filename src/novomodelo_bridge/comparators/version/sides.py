@@ -72,8 +72,8 @@ class SideInputs:
 
     @property
     def usable_entity_lists(self) -> dict[str, bool]:
-        """Whether each optional entity type, by the name ``align_by_name`` takes,
-        has a list to align. An empty list is usable; only ``None`` is not."""
+        """Whether each optional entity type, by the name its pairs go by, has a
+        list to align. An empty list is usable; only ``None`` is not."""
         return {"thermal": self.thermals is not None, "line": self.lines is not None}
 
 

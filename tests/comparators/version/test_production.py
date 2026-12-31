@@ -17,13 +17,18 @@ from pathlib import Path
 import polars as pl
 import pytest
 
+from novomodelo_bridge.comparators.code_alignment import Alignment
 from novomodelo_bridge.comparators.fpha import (
     FPHA_METRICS_SCHEMA,
     FPHA_SPILL_SCHEMA,
     FPHA_SURFACE_SCHEMA,
 )
 from novomodelo_bridge.comparators.version import production
-from novomodelo_bridge.comparators.version.alignment import AlignedPair, align_by_name
+from novomodelo_bridge.comparators.version.alignment import (
+    AlignedPair,
+    align_by_name,
+    align_sides,
+)
 from novomodelo_bridge.comparators.version.production import (
     PlantRange,
     fpha_surface_comparison,
@@ -487,7 +492,11 @@ def _case_sides(
 
 def _compare(baseline: SideInputs, candidate: SideInputs) -> _Frames:
     return fpha_surface_comparison(
-        baseline, candidate, _pairs(baseline, candidate), [0, 1]
+        baseline,
+        candidate,
+        _pairs(baseline, candidate),
+        [0, 1],
+        plants=Alignment("hydro", (), (), ()),
     )
 
 
@@ -598,6 +607,46 @@ class TestSolvedCases:
 
         assert metrics["plant_name"].unique().to_list() == ["FURNAS"]
         assert metrics["novomodelo_id"].unique().to_list() == [100]
+
+    @pytest.mark.parametrize(
+        ("side", "baseline_hydros", "candidate_hydros", "counts"),
+        [
+            ("reference", ("FURNAS", "ITAIPU"), ("FURNAS",), (2, None)),
+            ("compared", ("FURNAS",), ("FURNAS", "ITAIPU"), (None, 2)),
+        ],
+    )
+    def test_a_plant_of_one_side_gets_that_sides_plane_counts(
+        self,
+        side: str,
+        baseline_hydros: tuple[str, ...],
+        candidate_hydros: tuple[str, ...],
+        counts: tuple[int | None, int | None],
+        tmp_path: Path,
+    ) -> None:
+        baseline, candidate = _case_sides(
+            tmp_path,
+            SolvedCaseSpec(hydros=baseline_hydros),
+            SolvedCaseSpec(hydros=candidate_hydros),
+        )
+        alignment = align_sides(baseline, candidate)
+        pairs = alignment.pairs("hydro")
+        assert pairs is not None
+
+        metrics, surface, _ = fpha_surface_comparison(
+            baseline, candidate, pairs, [0, 1], plants=alignment.hydros
+        )
+
+        lone = metrics.filter(pl.col("side").is_not_null())
+        assert lone.select(
+            "novomodelo_id",
+            "plant_name",
+            "stage",
+            "n_planes_newave",
+            "n_planes_novomodelo",
+            "side",
+            "nmae",
+        ).rows() == [(2, "ITAIPU", stage, *counts, side, None) for stage in (0, 1)]
+        assert surface["plant_name"].unique().to_list() == ["FURNAS"]
 
     def test_a_paired_plant_with_planes_on_the_candidate_only_has_no_row(
         self, tmp_path: Path

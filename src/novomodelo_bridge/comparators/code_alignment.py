@@ -348,7 +348,7 @@ def case_entities(novomodelo_output_dir: Path) -> SystemEntities:
             for thermal in read_novomodelo_thermals(novomodelo_output_dir)
             if "bus_id" in thermal
         }
-    hydro_buses = _case_hydro_buses(novomodelo_output_dir, names.hydros)
+    hydro_buses = case_hydro_buses(novomodelo_output_dir, names.hydros)
     return SystemEntities(
         hydros=[
             CodedEntity(i, name, hydro_buses.get(i)) for i, name in names.hydros.items()
@@ -367,10 +367,11 @@ def case_entities(novomodelo_output_dir: Path) -> SystemEntities:
     )
 
 
-def _case_hydro_buses(
+def case_hydro_buses(
     novomodelo_output_dir: Path, hydro_ids: Collection[int]
 ) -> dict[int, int]:
-    """The bus of each hydro the run dispatched on one bus only."""
+    """The bus of each hydro the run dispatched on one bus only; ``{}`` when the
+    run wrote no per-bus hydro generation."""
     if not hydro_ids:
         return {}
     try:

@@ -1,6 +1,5 @@
-"""The plants and buses a DECOMP deck converts, under the names
-:func:`~novomodelo_bridge.core.case_identity.pair_by_name` pairs them by with
-a converted case."""
+"""The plants and buses a DECOMP deck converts, under the names the deck gives
+them."""
 
 from __future__ import annotations
 

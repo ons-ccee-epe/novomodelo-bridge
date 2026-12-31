@@ -30,7 +30,6 @@ from novomodelo_bridge.comparators.version.findings import (
     differing_stage_sets,
     duplicated_names,
     emit_findings,
-    one_sided_entities,
     same_output_compared,
     unavailable_sections,
     upper_bound_not_comparable,
@@ -95,7 +94,6 @@ def _rows(diagnostic: dx.Diagnostic | None) -> list[list[object]]:
 def _all_findings() -> list[dx.Diagnostic]:
     """One finding of each kind, each built from content."""
     built = [
-        one_sided_entities([_alignment("hydro", only_in_candidate=("TUCURUI",))]),
         duplicated_names(
             [
                 _alignment(
@@ -112,70 +110,6 @@ def _all_findings() -> list[dx.Diagnostic]:
         same_output_compared(Path("run"), Path("run")),
     ]
     return [_present(diagnostic) for diagnostic in built]
-
-
-class TestOneSidedEntities:
-    def test_lists_each_one_sided_entity_in_one_diagnostic_sorted_by_cells(
-        self,
-    ) -> None:
-        diagnostic = one_sided_entities(
-            [
-                _alignment("hydro", only_in_candidate=("TUCURUI",)),
-                _alignment("bus", only_in_baseline=("NORTE",)),
-            ]
-        )
-
-        assert _present(diagnostic).code == "entity-one-sided"
-        assert _present(diagnostic).severity is dx.Severity.WARNING
-        assert _present(diagnostic).category == "Compare data"
-        assert _present(diagnostic).title.endswith(" (2)")
-        assert _rows(diagnostic) == [
-            ["bus", "NORTE", "baseline"],
-            ["hydro", "TUCURUI", "candidate"],
-        ]
-
-    def test_table_columns_name_the_type_the_entity_and_the_side(self) -> None:
-        diagnostic = one_sided_entities([_alignment("bus", only_in_baseline=("N",))])
-
-        table = _present(diagnostic).table
-        assert table is not None
-        assert table.columns == ["Entity type", "Name", "Only in"]
-
-    def test_an_entity_on_both_sides_of_two_types_gives_one_row_per_side_and_type(
-        self,
-    ) -> None:
-        diagnostic = one_sided_entities(
-            [
-                _alignment("thermal", ("B", "A"), ("C",)),
-                _alignment("line", only_in_candidate=("A",)),
-            ]
-        )
-
-        assert _present(diagnostic).title == "Entities found in one output only (4)"
-        assert _rows(diagnostic) == [
-            ["line", "A", "candidate"],
-            ["thermal", "A", "baseline"],
-            ["thermal", "B", "baseline"],
-            ["thermal", "C", "candidate"],
-        ]
-
-    @pytest.mark.parametrize(
-        "alignments",
-        [
-            [],
-            [_alignment("hydro"), _alignment("bus")],
-            [
-                _alignment(
-                    "thermal", duplicates=(DuplicateName("GAS_A", ("GAS_A",) * 2, ()),)
-                )
-            ],
-        ],
-        ids=["no alignment", "nothing one-sided", "duplicates are not one-sided"],
-    )
-    def test_returns_none_when_nothing_is_one_sided(
-        self, alignments: list[NameAlignment]
-    ) -> None:
-        assert one_sided_entities(alignments) is None
 
 
 class TestDuplicatedNames:
@@ -784,14 +718,14 @@ class TestEmitFindings:
         with dx.collect() as sink:
             emit_findings(
                 [
-                    one_sided_entities([_alignment("bus", ("A", "B"), ("C",))]),
+                    differing_stage_sets(StageAlignment((1, 2), (0,), (3,))),
                     unavailable_sections([Unavailable("fpha", None, "both")]),
                     same_output_compared(Path("a"), Path("b")),
                 ]
             )
 
         assert [diagnostic.code for diagnostic in sink] == [
-            "entity-one-sided",
+            "stage-sets-differ",
             "section-unavailable",
         ]
 
@@ -803,7 +737,7 @@ class TestEmitFindings:
         with caplog.at_level(logging.INFO, logger=findings.__name__):
             emit_findings(built)
 
-        assert [record.name for record in caplog.records] == [findings.__name__] * 7
+        assert [record.name for record in caplog.records] == [findings.__name__] * 6
         assert [record.levelno for record in caplog.records] == [
             diagnostic.severity.log_level for diagnostic in built
         ]
@@ -882,7 +816,6 @@ class TestMessageHygiene:
 
     def test_codes_and_severities_are_the_contract(self) -> None:
         assert {d.code: d.severity for d in _all_findings()} == {
-            "entity-one-sided": dx.Severity.WARNING,
             "entity-name-duplicated": dx.Severity.WARNING,
             "stage-sets-differ": dx.Severity.WARNING,
             "section-unavailable": dx.Severity.WARNING,
@@ -891,7 +824,7 @@ class TestMessageHygiene:
             "same-output-compared": dx.Severity.INFO,
         }
 
-    def test_the_four_warnings_carry_a_table_and_the_three_info_findings_do_not(
+    def test_the_warnings_carry_a_table_and_the_info_findings_do_not(
         self,
     ) -> None:
         for diagnostic in _all_findings():

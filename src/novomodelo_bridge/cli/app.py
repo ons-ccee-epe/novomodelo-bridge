@@ -416,7 +416,7 @@ def _compare_decomp(
 
     Informational: divergences never change the exit code. Exits 1 if the source
     case is not found or is refused, or holds no dec_oper_*.csv table (the DECOMP
-    run did not finish), and 2 if the case was converted from another deck, the
+    run did not finish), and 2 if the case numbers its plants by position, the
     Novomodelo output was written from an earlier conversion of the case, or the
     output cannot be read.
 
@@ -469,8 +469,8 @@ def _compare_newave(
 
     Informational: divergences never change the exit code. Exits 1 if the source
     case is not found or is refused, or holds no MEDIAS-*.CSV table (the NEWAVE
-    run, or nwlistop on it, did not finish), and 2 if the case was converted from
-    another deck, the Novomodelo output was written from an earlier conversion of
+    run, or nwlistop on it, did not finish), and 2 if the case numbers its plants
+    by position, the Novomodelo output was written from an earlier conversion of
     the case, or the output cannot be read.
     """
     _configure_logging(verbose, log_file)

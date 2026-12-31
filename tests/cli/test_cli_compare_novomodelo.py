@@ -17,6 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
 
+import polars as pl
 import pytest
 import typer
 from typer.testing import CliRunner
@@ -61,7 +62,7 @@ _ENVIRONMENT = (
     "NOVOMODELO_BRIDGE_RESULTS_TOLERANCE",
 )
 _SPEC = SolvedCaseSpec(load_stats=True)
-_CANDIDATE_OFFSET = 100
+_CANDIDATE_OFFSET = 1
 _BASELINE_SPEC = replace(_SPEC, software_version="0.20.0")
 _CANDIDATE_SPEC = replace(_SPEC, id_offset=_CANDIDATE_OFFSET)
 _TITLE = "Novomodelo 0.21.0 vs Novomodelo 0.20.0 Results Comparison"
@@ -123,6 +124,7 @@ _ARTIFACTS = "version_comparison_artifacts"
 _FINDING_CODES = (
     "same-output-compared",
     "entity-one-sided",
+    "entity-renamed",
     "entity-name-duplicated",
     "stage-sets-differ",
     "section-unavailable",
@@ -714,10 +716,13 @@ class TestCaseNumberedByPosition:
         baseline = build_solved_case(
             tmp_path / "first", replace(_BASELINE_SPEC, id_offset=0)
         )
-        (baseline.parent / CONVERSION_MANIFEST_FILE).write_text(
-            '{"bridge_version": "0.24.0"}', encoding="utf-8"
+        candidate = build_solved_case(
+            tmp_path / "second", replace(_CANDIDATE_SPEC, id_offset=0)
         )
-        candidate = build_solved_case(tmp_path / "second", _CANDIDATE_SPEC)
+        for output in (baseline, candidate):
+            (output.parent / CONVERSION_MANIFEST_FILE).write_text(
+                '{"bridge_version": "0.24.0"}', encoding="utf-8"
+            )
 
         returned, document = _invoke(baseline, candidate)
 
@@ -861,6 +866,159 @@ class TestArtifacts:
         assert not (pair.baseline / _ARTIFACTS).exists()
 
 
+class _Mixed(NamedTuple):
+    returned: int
+    document: dict[str, Any]
+    tidy: pl.DataFrame
+    report: str
+
+
+@pytest.fixture(scope="module")
+def mixed_plants(tmp_path_factory: pytest.TempPathFactory) -> _Mixed:
+    """Hydro 2 renamed, hydro 3 in the baseline only, and hydro 4 and thermal 2
+    in the candidate only."""
+    root = tmp_path_factory.mktemp("mixed_plants")
+    baseline = build_solved_case(
+        root / "baseline",
+        replace(_BASELINE_SPEC, hydros=("FURNAS", "ITAIPU", "TUCURUI")),
+    )
+    candidate = build_solved_case(
+        root / "candidate",
+        replace(
+            _CANDIDATE_SPEC,
+            hydros=("FURNAS", "ITAIPU NOVA", "SERRA"),
+            hydro_ids=(1, 2, 4),
+            thermals=("GAS_A", "GAS_B"),
+        ),
+    )
+    out = root / "artifacts"
+    returned, document = _invoke(
+        baseline, candidate, "--out-dir", out, "--format", "all"
+    )
+    return _Mixed(
+        returned,
+        document,
+        pl.read_parquet(out / "comparison.parquet"),
+        (out / "report.html").read_text(encoding="utf-8"),
+    )
+
+
+def _table_rows_of(document: dict[str, Any], code: str) -> list[list[object]]:
+    (found,) = [d for d in document["diagnostics"] if d["code"] == code]
+    return found["table"]["rows"]
+
+
+def _line_values(report: str, title: str, name: str) -> list[float]:
+    """The values of the line *name* of the chart titled *title*."""
+    layout = report.index(f'"title":{{"text":"{title}"')
+    start = report.index("[", report.rindex("Plotly.newPlot", 0, layout))
+    traces, _ = json.JSONDecoder().raw_decode(report[start:])
+    (trace,) = [t for t in traces if t.get("name") == name]
+    return trace["y"]
+
+
+class TestPlantsPairedByCode:
+    def test_differing_plant_sets_compare_and_only_the_names_are_listed(
+        self, mixed_plants: _Mixed
+    ) -> None:
+        summary = mixed_plants.document["summary"]
+
+        assert mixed_plants.returned == 0
+        assert mixed_plants.document["status"] == "ok"
+        assert summary["only_in_baseline"]["hydro"] == ["TUCURUI"]
+        assert summary["only_in_candidate"]["hydro"] == ["SERRA"]
+        assert summary["only_in_candidate"]["thermal"] == ["GAS_B"]
+
+    def test_the_findings_name_the_lone_plants_and_the_renamed_pair(
+        self, mixed_plants: _Mixed
+    ) -> None:
+        assert _table_rows_of(mixed_plants.document, "entity-one-sided") == [
+            [3, "TUCURUI", "hydro", "baseline"],
+            [4, "SERRA", "hydro", "candidate"],
+            [2, "GAS_B", "thermal", "candidate"],
+        ]
+        assert _table_rows_of(mixed_plants.document, "entity-renamed") == [
+            [2, "ITAIPU", "hydro", "ITAIPU NOVA"]
+        ]
+
+    def test_the_exported_rows_hold_each_lone_plant_under_its_own_side(
+        self, mixed_plants: _Mixed
+    ) -> None:
+        sources = dict(
+            mixed_plants.tidy.filter(
+                pl.col("entity_name").is_in(["TUCURUI", "SERRA", "GAS_B"])
+            )
+            .group_by("entity_name")
+            .agg(pl.col("source").unique().sort())
+            .iter_rows()
+        )
+
+        assert sources == {
+            "TUCURUI": ["newave"],
+            "SERRA": ["novomodelo"],
+            "GAS_B": ["novomodelo"],
+        }
+
+    @pytest.mark.parametrize(
+        ("entity_type", "title", "source", "trace"),
+        [
+            pytest.param(
+                "thermal",
+                "Thermal Generation",
+                "novomodelo",
+                "Novomodelo 0.21.0 Mean",
+                id="thermal-candidate",
+            ),
+            pytest.param(
+                "hydro",
+                "Hydro Generation by Bus (MW)",
+                "newave",
+                "Novomodelo 0.20.0",
+                id="hydro-baseline",
+            ),
+        ],
+    )
+    def test_a_sum_over_plants_includes_every_plant_of_that_side(
+        self,
+        mixed_plants: _Mixed,
+        entity_type: str,
+        title: str,
+        source: str,
+        trace: str,
+    ) -> None:
+        exported = (
+            mixed_plants.tidy.filter(
+                (pl.col("entity_type") == entity_type)
+                & (pl.col("variable") == "generation_mw")
+                & (pl.col("source") == source)
+            )
+            .group_by("stage")
+            .agg(pl.col("value").sum())
+            .sort("stage")["value"]
+            .to_list()
+        )
+
+        assert _line_values(mixed_plants.report, title, trace) == pytest.approx(
+            exported
+        )
+
+    @pytest.mark.parametrize(
+        ("prefix", "names"),
+        [("hydro", ("TUCURUI", "SERRA")), ("thermal", ("GAS_B",))],
+    )
+    def test_each_lone_plant_is_listed_with_its_own_charts(
+        self, mixed_plants: _Mixed, prefix: str, names: tuple[str, ...]
+    ) -> None:
+        start = mixed_plants.report.index(f'id="{prefix}-one-sided"')
+        table = mixed_plants.report[
+            start : mixed_plants.report.index("</table>", start)
+        ]
+
+        for name in names:
+            assert name in table
+            assert f">{name} (" in mixed_plants.report
+
+
 class TestSameOutput:
     def test_one_directory_twice_is_named_once_and_a_missing_item_is_one_both_row(
         self, tmp_path: Path
@@ -922,8 +1080,8 @@ class TestDriftAndRisk:
             if diagnostic["code"] == "entity-one-sided"
             for row in diagnostic["table"]["rows"]
         ]
-        assert ["hydro", "NEWPLANT", "candidate"] in one_sided
-        assert not [row for row in one_sided if row[0] == "thermal"]
+        assert [3, "NEWPLANT", "hydro", "candidate"] in one_sided
+        assert not [row for row in one_sided if row[2] == "thermal"]
 
     def test_a_string_risk_measure_is_unknown_so_the_bounds_are_not_comparable(
         self, tmp_path: Path
@@ -979,7 +1137,7 @@ class TestPins:
             tmp_path / "first",
             replace(
                 _BASELINE_SPEC,
-                hydros=("FURNAS", "FURNAS", "ITAIPU"),
+                hydros=("FURNAS", "ITAIPU", "TUCURUI"),
                 stages=3,
                 iterations=4,
             ),
@@ -1004,8 +1162,8 @@ class TestPins:
             if diagnostic["category"] == "Compare data"
         ]
         assert sorted(codes) == [
-            "entity-name-duplicated",
             "entity-one-sided",
+            "entity-renamed",
             "iteration-counts-differ",
             "section-unavailable",
             "stage-sets-differ",

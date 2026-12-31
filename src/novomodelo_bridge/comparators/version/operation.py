@@ -11,17 +11,27 @@ enclosing sink tagged with the side.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
-from typing import cast
 
 import polars as pl
 
-from novomodelo_bridge.comparators.model import ResultComparison
+from novomodelo_bridge.comparators.code_alignment import (
+    COMPARED,
+    REFERENCE,
+    LineAlignment,
+)
+from novomodelo_bridge.comparators.model import (
+    ResultComparison,
+    SideValue,
+    line_side_values,
+    side_values,
+    unmatched_values,
+)
 from novomodelo_bridge.comparators.version.alignment import (
     AlignedPair,
-    NameAlignment,
-    name_key,
+    SideAlignment,
 )
 from novomodelo_bridge.comparators.version.availability import SectionAvailability
 from novomodelo_bridge.comparators.version.requirements import (
@@ -154,46 +164,14 @@ def read_operation_frames(
     return frames
 
 
-def _line_ends(side: SideInputs) -> dict[int, tuple[str | None, str | None]]:
-    names = {bus["id"]: name_key(bus["name"]) for bus in side.buses}
-    # Never None: lines are aligned only when both sides' lists are usable.
-    lines = cast(list[dict], side.lines)
-    return {
-        line["id"]: (
-            names.get(line.get("source_bus_id")),
-            names.get(line.get("target_bus_id")),
-        )
-        for line in lines
-    }
-
-
-def _baseline_line_frame(
-    baseline: SideInputs,
-    candidate: SideInputs,
-    frame: pl.DataFrame,
-    pairs: Sequence[AlignedPair],
-) -> pl.DataFrame:
+def _baseline_line_frame(frame: pl.DataFrame, lines: LineAlignment) -> pl.DataFrame:
     """*frame* with ``net_flow_mw`` negated on each line the candidate runs the
     other way round.
 
-    ``net_flow_mw`` is positive from the source bus to the target bus. A pair
-    whose ends, by bus name, are exchanged between the cases reports the same
-    flow with the opposite sign, so the baseline follows the candidate's
-    direction. Pairs whose ends are not both known on both sides, or are not
-    each other's reverse, keep the flow as read.
+    ``net_flow_mw`` is positive from the source bus to the target bus, so the
+    baseline follows the candidate's direction.
     """
-    baseline_ends = _line_ends(baseline)
-    candidate_ends = _line_ends(candidate)
-    reversed_ids = []
-    for pair in pairs:
-        source, target = baseline_ends[pair.baseline_id]
-        if (
-            source is not None
-            and target is not None
-            and source != target
-            and candidate_ends[pair.candidate_id] == (target, source)
-        ):
-            reversed_ids.append(pair.baseline_id)
+    reversed_ids = [pair.reference.code for pair in lines.pairs if pair.reversed]
     return frame.with_columns(
         pl.when(pl.col("entity_id").is_in(reversed_ids))
         .then(-pl.col("net_flow_mw"))
@@ -202,11 +180,9 @@ def _baseline_line_frame(
 
 
 def operation_rows(
-    baseline: SideInputs,
-    candidate: SideInputs,
     baseline_frames: Mapping[str, pl.DataFrame],
     candidate_frames: Mapping[str, pl.DataFrame],
-    alignments: Mapping[str, NameAlignment],
+    alignment: SideAlignment,
     variables: Mapping[str, Sequence[str]],
     stages: Collection[int],
 ) -> list[ResultComparison]:
@@ -214,11 +190,10 @@ def operation_rows(
     mappings hold, in :data:`ROW_GROUPS` order and then the order of
     :func:`~novomodelo_bridge.comparators.version.rows.paired_stage_rows`.
 
-    Hydro, thermal, bus and line rows pair the entities of ``alignments[<type>]``
-    and build nothing for a type without an alignment; system spillage is the
-    single pair ``SIN``, id 0 on both sides. The baseline flow of a line whose
-    ends are exchanged between the cases is negated first. *stages* are the
-    stages both sides hold.
+    Hydro, thermal, bus and line rows are the pairs of *alignment*, and a type it
+    did not align builds nothing; system spillage is the single pair ``SIN``, id 0
+    on both sides. The baseline flow of a line the two cases define in opposite
+    directions is negated first. *stages* are the stages both sides hold.
     """
     rows: list[ResultComparison] = []
     for entity_type in ROW_GROUPS:
@@ -227,18 +202,16 @@ def operation_rows(
             for held in (variables, baseline_frames, candidate_frames)
         ):
             continue
-        pairs: Sequence[AlignedPair]
-        if entity_type == "system_spillage":
-            pairs = (AlignedPair("SIN", 0, 0),)
-        elif entity_type in alignments:
-            pairs = alignments[entity_type].pairs
-        else:
+        pairs = (
+            (AlignedPair("SIN", 0, 0),)
+            if entity_type == "system_spillage"
+            else alignment.pairs(entity_type)
+        )
+        if pairs is None:
             continue
         baseline_frame = baseline_frames[entity_type]
-        if entity_type == "line":
-            baseline_frame = _baseline_line_frame(
-                baseline, candidate, baseline_frame, pairs
-            )
+        if entity_type == "line" and alignment.lines is not None:
+            baseline_frame = _baseline_line_frame(baseline_frame, alignment.lines)
         rows += paired_stage_rows(
             entity_type,
             baseline_frame,
@@ -248,3 +221,63 @@ def operation_rows(
             stages,
         )
     return rows
+
+
+def _values(
+    frame: pl.DataFrame, variables: Sequence[str], stages: Collection[int]
+) -> dict[tuple[int, int, str], float]:
+    """The finite values of *frame* at *stages*, by ``(entity_id, stage_id,
+    variable)``."""
+    rows = frame.filter(pl.col("stage_id").is_in(list(stages)))
+    return {
+        (row["entity_id"], row["stage_id"], variable): row[variable]
+        for row in rows.iter_rows(named=True)
+        for variable in variables
+        if row[variable] is not None and math.isfinite(row[variable])
+    }
+
+
+def one_sided_values(
+    baseline_frames: Mapping[str, pl.DataFrame],
+    candidate_frames: Mapping[str, pl.DataFrame],
+    alignment: SideAlignment,
+    variables: Mapping[str, Sequence[str]],
+    stages: Collection[int],
+) -> tuple[list[SideValue], list[SideValue]]:
+    """What the sides hold at *stages* that no row compares: the values of the
+    entities only one side has, and the values of a paired plant or bus that the
+    other side lacks.
+
+    A line only the baseline has keeps the baseline's own direction.
+    """
+    lone: list[SideValue] = []
+    unmatched: list[SideValue] = []
+    for entity_type, entities in (
+        ("hydro", alignment.hydros),
+        ("thermal", alignment.thermals),
+        ("bus", alignment.buses),
+    ):
+        if entities is None or entity_type not in variables:
+            continue
+        reference, compared = (
+            _values(frames[entity_type], variables[entity_type], stages)
+            for frames in (baseline_frames, candidate_frames)
+        )
+        lone += side_values(
+            entity_type, entities.only_in_reference, reference, REFERENCE
+        )
+        lone += side_values(entity_type, entities.only_in_compared, compared, COMPARED)
+        labels = {pair.code: pair.label for pair in entities.pairs}
+        unmatched += unmatched_values(entity_type, labels, reference, compared)
+    if alignment.lines is not None and "line" in variables:
+        reference_flows, compared_flows = (
+            {
+                (line_id, stage): flow
+                for (line_id, stage, _), flow in _values(
+                    frames["line"], variables["line"], stages
+                ).items()
+            }
+            for frames in (baseline_frames, candidate_frames)
+        )
+        lone += line_side_values(alignment.lines, reference_flows, compared_flows)
+    return lone, unmatched

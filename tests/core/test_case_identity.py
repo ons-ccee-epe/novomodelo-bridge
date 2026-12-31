@@ -53,7 +53,6 @@ class TestPairByName:
         ids = pair_by_name(_DECK, _CODE_CASE)
 
         assert ids.hydros == {1: 1, 2: 2, 6: 6, 275: 275}
-        assert ids.thermals == {13: 13, 86: 86, 224: 224}
         assert ids.buses == {1: 1, 2: 2, 3: 3, 4: 4, 6: 6, 11: 11}
 
     def test_a_case_numbered_by_position_pairs_each_code_with_its_position(
@@ -62,7 +61,6 @@ class TestPairByName:
         ids = pair_by_name(_DECK, _POSITION_CASE)
 
         assert ids.hydros == {1: 0, 2: 1, 6: 2, 275: 3}
-        assert ids.thermals == {13: 0, 86: 1, 224: 2}
         assert ids.buses == {1: 0, 2: 1, 3: 2, 4: 3, 6: 5, 11: 4}
 
     def test_names_pair_without_the_blanks_around_them_and_in_any_case(
@@ -132,10 +130,9 @@ class TestRepeatedNames:
             (
                 _DECK,
                 EntityNames(
-                    hydros=_POSITION_CASE.hydros,
-                    thermals={0: "ANGRA 1", 1: "ANGRA 1", 2: "LINHARES"},
+                    hydros=_POSITION_CASE.hydros, buses={0: "SE", 1: "SE", 2: "NE"}
                 ),
-                "the case gives one name to more than one thermal plant: 'ANGRA 1'",
+                "the case gives one name to more than one bus: 'SE'",
             ),
             (
                 EntityNames(hydros=_DECK.hydros, buses={1: "SE", 2: "SE"}),
@@ -143,7 +140,7 @@ class TestRepeatedNames:
                 "the deck gives one name to more than one bus: 'SE'",
             ),
         ],
-        ids=["deck-hydros", "case-thermals", "deck-buses"],
+        ids=["deck-hydros", "case-buses", "deck-buses"],
     )
     def test_a_name_given_to_two_entities_of_one_side_is_refused(
         self, deck: EntityNames, case: EntityNames, repeated: str
@@ -162,80 +159,46 @@ class TestRepeatedNames:
     ) -> None:
         case = EntityNames(
             hydros=_POSITION_CASE.hydros,
-            thermals={**_POSITION_CASE.thermals, 7: "AUX", 8: "AUX"},
+            buses={**_POSITION_CASE.buses, 7: "AUX", 8: "AUX"},
         )
 
-        assert pair_by_name(_DECK, case).thermals == {13: 0, 86: 1, 224: 2}
+        ids = pair_by_name(_DECK, case)
+
+        assert ids.buses == pair_by_name(_DECK, _POSITION_CASE).buses
 
 
-class TestUnpairedThermalsAndBuses:
-    @pytest.mark.parametrize(
-        ("deck", "case", "message"),
-        [
-            (
-                EntityNames(
-                    hydros=_DECK.hydros, thermals={**_DECK.thermals, 300: "NOVA"}
-                ),
-                _POSITION_CASE,
-                "the thermal plant names differ between the case and the deck: the "
-                "deck converts 1 thermal plant the case does not hold; names only "
-                "the deck holds: ['NOVA']",
-            ),
-            (
-                _DECK,
-                EntityNames(
-                    hydros=_POSITION_CASE.hydros,
-                    buses={i: n for i, n in _POSITION_CASE.buses.items() if n != "IV"},
-                ),
-                "the bus names differ between the case and the deck: the deck "
-                "converts 1 bus the case does not hold; names only the deck holds: "
-                "['IV']",
-            ),
-        ],
-        ids=["thermal", "bus"],
-    )
-    def test_a_deck_entity_the_case_lacks_is_refused_naming_it(
-        self, deck: EntityNames, case: EntityNames, message: str
-    ) -> None:
+class TestUnpairedBuses:
+    def test_a_deck_bus_the_case_lacks_is_refused_naming_it(self) -> None:
+        case = EntityNames(
+            hydros=_POSITION_CASE.hydros,
+            buses={i: n for i, n in _POSITION_CASE.buses.items() if n != "IV"},
+        )
+
         with pytest.raises(CaseIdentityError) as raised:
-            pair_by_name(deck, case)
+            pair_by_name(_DECK, case)
 
-        assert str(raised.value) == message
+        assert str(raised.value) == (
+            "the bus names differ between the case and the deck: the deck "
+            "converts 1 bus the case does not hold; names only the deck holds: "
+            "['IV']"
+        )
         diagnostic = diagnostic_from_exception(raised.value, context="Comparison")
         assert diagnostic.code == "case-deck-mismatch"
         assert diagnostic.remediation == (
             "Run the command against the deck the case was converted from."
         )
 
-    def test_a_deck_thermal_whose_id_the_case_gives_to_another_name_is_refused(
-        self,
-    ) -> None:
-        deck = EntityNames(hydros=_DECK.hydros, thermals={**_DECK.thermals, 2: "NOVA"})
-
-        with pytest.raises(
-            CaseIdentityError, match="only the deck holds: \\['NOVA'\\]"
-        ):
-            pair_by_name(deck, _POSITION_CASE)
-
     def test_the_refusal_lists_the_names_in_deck_code_order(self) -> None:
-        case = EntityNames(hydros=_POSITION_CASE.hydros, thermals={0: "OUTRA"})
+        case = EntityNames(hydros=_POSITION_CASE.hydros, buses={0: "OUTRA"})
 
         with pytest.raises(
             CaseIdentityError,
             match=(
-                "converts 3 thermal plants the case does not hold; names only the "
-                "deck holds: \\['ANGRA 1', 'SANTA CRUZ', 'LINHARES'\\]"
+                "converts 6 buses the case does not hold; names only the deck "
+                "holds: \\['SE', 'S', 'NE', 'N', 'IV'\\]"
             ),
         ):
             pair_by_name(_DECK, case)
-
-    def test_a_case_thermal_the_deck_lacks_is_left_alone(self) -> None:
-        case = EntityNames(
-            hydros=_POSITION_CASE.hydros,
-            thermals={**_POSITION_CASE.thermals, 9: "PSERGIPE I"},
-        )
-
-        assert pair_by_name(_DECK, case).thermals == {13: 0, 86: 1, 224: 2}
 
     def test_a_case_bus_the_deck_lacks_is_left_alone(self) -> None:
         case = EntityNames(

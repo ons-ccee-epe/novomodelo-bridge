@@ -53,7 +53,7 @@ from tests.novomodelo_output_builders import (
 
 _TOLERANCE = 0.05
 _SPEC = SolvedCaseSpec(load_stats=True)
-_CANDIDATE_OFFSET = 100
+_CANDIDATE_OFFSET = 1
 _TAB_IDS = [tab_id for tab_id, _ in COMPARISON_TABS]
 _OVERVIEW = "tab-overview"
 

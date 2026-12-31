@@ -26,6 +26,7 @@ from novomodelo_bridge.comparators.constraints import (
 from novomodelo_bridge.comparators.version.alignment import (
     AlignedPair,
     NameAlignment,
+    SideAlignment,
     align_by_name,
 )
 from novomodelo_bridge.comparators.version.sides import SideInputs, side_tagged
@@ -200,7 +201,7 @@ def definition_differences(
     order of *pairs*.
 
     *entity_ids* maps an entity type to the baseline id and the candidate id of
-    each entity paired by name. A term compares by stage, block, kind, entity,
+    each paired entity. A term compares by stage, block, kind, entity,
     term block and bus, the baseline's entities and buses translated through it;
     a baseline entity without a pair equals no candidate entity. Coefficients
     and bounds compare with a relative tolerance of ``1e-9``, never by absolute
@@ -229,14 +230,14 @@ def definition_differences(
 def compare_generic_constraints(
     baseline: SideInputs,
     candidate: SideInputs,
-    alignments: Mapping[str, NameAlignment],
+    entities: SideAlignment,
     stages: Collection[int],
 ) -> ConstraintComparison:
     """Read both sides' generic constraints and compare them.
 
-    Both sides must have passed :func:`constraint_list_usable`. *alignments* holds
-    the entity types aligned so far and is read only to translate the entity ids
-    of the baseline's terms; *stages* are the common stage ids. Reader
+    Both sides must have passed :func:`constraint_list_usable`. *entities* is
+    read only to translate the entity ids of the baseline's terms; *stages* are
+    the common stage ids. Reader
     Diagnostics reach the enclosing sink tagged with their side. The left-hand
     side frames are not restricted to *stages*.
 
@@ -266,8 +267,9 @@ def compare_generic_constraints(
     )
     candidate_id = {pair.baseline_id: pair.candidate_id for pair in alignment.pairs}
     entity_ids = {
-        entity_type: {pair.baseline_id: pair.candidate_id for pair in aligned.pairs}
-        for entity_type, aligned in alignments.items()
+        entity_type: {pair.baseline_id: pair.candidate_id for pair in pairs}
+        for entity_type in ("hydro", "bus", "thermal", "line")
+        if (pairs := entities.pairs(entity_type)) is not None
     }
     return ConstraintComparison(
         alignment=alignment,

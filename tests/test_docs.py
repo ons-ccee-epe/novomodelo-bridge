@@ -50,7 +50,9 @@ _REQUIRED_TOKENS: tuple[str, ...] = (
 
 _VERSION_FINDING_CODES: tuple[str, ...] = (
     "entity-one-sided",
+    "entity-renamed",
     "entity-name-duplicated",
+    "case-numbered-by-position",
     "stage-sets-differ",
     "section-unavailable",
     "generic-constraint-differs",
