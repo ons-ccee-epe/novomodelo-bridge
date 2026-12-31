@@ -34,11 +34,16 @@ import polars as pl
 
 from novomodelo_bridge.comparators.analyze import (
     build_fpha_comparison,
+    novomodelo_fpha_surfaces,
+    one_sided_fpha_surfaces,
     one_sided_plant_metrics,
 )
 from novomodelo_bridge.comparators.code_alignment import (
+    COMPARED,
+    REFERENCE,
     Alignment,
 )
+from novomodelo_bridge.comparators.fpha import plant_ranges
 from novomodelo_bridge.comparators.newave.alignment import plant_submarkets
 from novomodelo_bridge.comparators.newave.readers import (
     read_fpha_grid,
@@ -108,10 +113,10 @@ def compare_operating_points(
     tables, their per-block operating points.
 
     A plant only one side has keeps that side's plane counts in the metrics
-    and gets its own rows in the split, fit-input and slice frames; the
-    surfaces, tie shares and masked values hold the pairs. Without the plant
-    tables only the surface frames are filled, with a note naming the
-    ``nwlistop.dat`` plant list.
+    and gets its own surface, split, fit-input and slice rows; the tie shares
+    and masked values hold the pairs. Without the plant tables only the
+    surface frames are filled, with a note naming the ``nwlistop.dat`` plant
+    list.
     """
     names = {pair.code: pair.label for pair in hydros.pairs}
     code_to_novomodelo = {pair.code: pair.code for pair in hydros.pairs}
@@ -127,12 +132,32 @@ def compare_operating_points(
     metrics, surface, spill = build_fpha_comparison(
         source_planes, grid, novomodelo_planes, code_to_novomodelo, names
     )
+    stage = pl.col("periodo") - case.horizon.start_month
+    reference_only = {plant.code: plant.name for plant in hydros.only_in_reference}
+    compared_only = {plant.code: plant.name for plant in hydros.only_in_compared}
+    metadata = novomodelo_readers.read_novomodelo_hydro_metadata(novomodelo_output_dir)
+    surface, spill = map(
+        pl.concat,
+        zip(
+            (surface, spill),
+            one_sided_fpha_surfaces(
+                source_planes.with_columns(stage),
+                grid.with_columns(stage),
+                reference_only,
+                REFERENCE,
+            ),
+            novomodelo_fpha_surfaces(
+                novomodelo_planes,
+                plant_ranges(metadata, compared_only),
+                compared_only,
+                COMPARED,
+            ),
+            strict=True,
+        ),
+    )
     one_sided = one_sided_plant_metrics(
         hydros,
-        source_planes.select(
-            pl.col("newave_code").alias("code"),
-            (pl.col("periodo") - case.horizon.start_month).alias("stage"),
-        ),
+        source_planes.select(pl.col("newave_code").alias("code"), stage.alias("stage")),
         novomodelo_planes.select(
             pl.col("hydro_id").alias("code"), pl.col("stage_id").alias("stage")
         ),

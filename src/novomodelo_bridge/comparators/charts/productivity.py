@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import polars as pl
 
 from novomodelo_bridge.comparators import analyze
@@ -10,6 +12,8 @@ from novomodelo_bridge.comparators.charts._shared import (
     _absent_side_label,
     _build_interactive_detail_html,
     missing_side_cell,
+    one_sided_entry,
+    one_sided_plants,
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE
@@ -18,6 +22,11 @@ from novomodelo_bridge.core.compared_horizon import ComparedHorizon
 from novomodelo_bridge.core.diagnostics import counted
 from novomodelo_bridge.ui.html.document import escape_text, folded_table
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from novomodelo_bridge.comparators.model import SideValue
 
 # kind -> (pmo column, novomodelo-bridge column, pmo label, novomodelo-bridge label). Each
 # productivity-comparison scatter is a *static* conversion-fidelity check: The source
@@ -147,6 +156,7 @@ def productivity_per_stage_chart(
     *,
     names: ChartNames = SOURCE_MODEL_NAMES,
     transition: ComparedHorizon | None = None,
+    one_sided: Sequence[SideValue] = (),
 ) -> str:
     """Per-plant realized productivity (generation / turbined) across stages.
 
@@ -157,11 +167,11 @@ def productivity_per_stage_chart(
     a time (the source model vs Novomodelo) rather than a hand-picked subset. Consumes the
     per-(plant, stage) frame from
     :func:`novomodelo_bridge.comparators.analyze.productivity_per_stage_frame`.
+    *one_sided* holds the productivity values of the plants only one side has,
+    each listed with that side's series.
     """
     var_key = "productivity_mw_per_m3s"
-    if per_stage.is_empty():
-        return "<p>No per-stage productivity data available.</p>"
-
+    variables = [(var_key, "Realized productivity — Gen / Turbined (MW per m³/s)")]
     plants: dict[tuple[str, int], dict[int, tuple[float, float]]] = {}
     novomodelo_ids: dict[tuple[str, int], int] = {}
     for row in per_stage.iter_rows(named=True):
@@ -171,9 +181,6 @@ def productivity_per_stage_chart(
             row["novomodelo_value"],
         )
         novomodelo_ids[key] = row["novomodelo_id"]
-
-    if not plants:
-        return "<p>No per-stage productivity data available.</p>"
 
     js_plants: dict[str, dict] = {}
     for (name, code), stage_data in sorted(plants.items()):
@@ -187,7 +194,13 @@ def productivity_per_stage_chart(
             f"{var_key}_cb": [stage_data[s][1] for s in stages],
         }
 
-    variables = [(var_key, "Realized productivity — Gen / Turbined (MW per m³/s)")]
+    lone = one_sided_plants(one_sided, "hydro", {code for _, code in plants})
+    for (code, name, side), values in sorted(lone.items()):
+        js_plants[f"{code}_{name}"] = one_sided_entry(
+            code, name, side, values, variables
+        )
+    if not js_plants:
+        return "<p>No per-stage productivity data available.</p>"
     return _build_interactive_detail_html(
         js_plants,
         variables,

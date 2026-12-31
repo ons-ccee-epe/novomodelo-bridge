@@ -56,7 +56,9 @@ from novomodelo_bridge.comparators.charts._shared import (
     _plant_gap_table,
     band_polygon,
     mark_transition,
+    one_sided_entry,
     one_sided_plant_table,
+    one_sided_plants,
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
 from novomodelo_bridge.comparators.charts.overview import (
@@ -64,7 +66,6 @@ from novomodelo_bridge.comparators.charts.overview import (
     study_horizon_parts,
 )
 from novomodelo_bridge.comparators.charts.system import one_sided_bus_table
-from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE
 from novomodelo_bridge.comparators.constraints import per_stage_bounds
 from novomodelo_bridge.comparators.html_report import (
     COLOR_NEWAVE,
@@ -95,7 +96,7 @@ from novomodelo_bridge.novomodelo.plant_bounds import (
 from novomodelo_bridge.ui.html.plotly import plotly_div as _plotly_div
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
     from novomodelo_bridge.comparators.code_alignment import Side
     from novomodelo_bridge.comparators.dataset import ComparisonDataset
@@ -575,37 +576,6 @@ def _hydro_plant_entry(
     return entry
 
 
-def _one_sided_plants(
-    one_sided: Sequence[SideValue],
-    entity_type: str,
-    paired_codes: Collection[int],
-) -> dict[_SideKey, _SideValues]:
-    plants: dict[_SideKey, _SideValues] = {}
-    for v in one_sided:
-        if v.entity_type != entity_type:
-            continue
-        if v.entity_id in paired_codes:
-            msg = f"{entity_type} {v.entity_id} is both paired and on one side"
-            raise ValueError(msg)
-        by_variable = plants.setdefault((v.entity_id, v.entity_name, v.side), {})
-        by_variable.setdefault(v.variable, {})[v.stage] = v.value
-    return plants
-
-
-def _one_sided_series(
-    values: _SideValues, variables: list[tuple[str, str]], side: Side
-) -> dict[str, list]:
-    present, absent = ("nw", "cb") if side == REFERENCE else ("cb", "nw")
-    series: dict[str, list] = {}
-    for var_key, _var_label in variables:
-        stage_data = values.get(var_key, {})
-        stages = sorted(stage_data)
-        series[f"{var_key}_stages"] = stages
-        series[f"{var_key}_{present}"] = [stage_data[s] for s in stages]
-        series[f"{var_key}_{absent}"] = []
-    return series
-
-
 def _one_sided_entries(
     plants: dict[_SideKey, _SideValues],
     variables: list[tuple[str, str]],
@@ -617,18 +587,12 @@ def _one_sided_entries(
     """The ``js_plants`` entries of the plants only one side has.
 
     The case's own series and bounds reach a compared-side plant only: a
-    reference-side plant has no id in the case, so its ``novomodelo_id`` is -1.
+    reference-side plant has no id in the case.
     """
     entries: dict[str, dict] = {}
     for (code, name, side), values in sorted(plants.items()):
-        novomodelo_id = code if side == COMPARED else -1
-        entry: dict = {
-            "name": name,
-            "code": code,
-            "novomodelo_id": novomodelo_id,
-            "side": side,
-        }
-        entry.update(_one_sided_series(values, variables, side))
+        entry = one_sided_entry(code, name, side, values, variables)
+        novomodelo_id = entry["novomodelo_id"]
         entry.update(
             _novomodelo_only_series(
                 novomodelo_only, novomodelo_series.get(novomodelo_id, {}), {}
@@ -697,7 +661,7 @@ def build_hydro_detail_tab(
     series and stays out of the gap table.
     """
     plants, novomodelo_ids = _group_plant_results(results, "hydro")
-    lone = _one_sided_plants(one_sided, "hydro", novomodelo_ids.values())
+    lone = one_sided_plants(one_sided, "hydro", novomodelo_ids.values())
     if not plants and not lone:
         return "<p>No hydro data available.</p>"
 
@@ -805,7 +769,7 @@ def build_thermal_detail_tab(
     series and stays out of the gap table.
     """
     plants, novomodelo_ids = _group_plant_results(results, "thermal")
-    lone = _one_sided_plants(one_sided, "thermal", novomodelo_ids.values())
+    lone = one_sided_plants(one_sided, "thermal", novomodelo_ids.values())
     if not plants and not lone:
         return "<p>No thermal data available.</p>"
 
@@ -1482,7 +1446,12 @@ def _productivity_sections(
             )
         )
 
-    if not per_stage_df.is_empty():
+    lone_productivity = [
+        value
+        for value in dataset.render.one_sided
+        if value.entity_type == "hydro" and value.variable == "productivity_mw_per_m3s"
+    ]
+    if not per_stage_df.is_empty() or lone_productivity:
         parts.append(section_title("Realized productivity across stages"))
         parts.append(
             '<p style="color:#64748B;margin:-8px 0 12px">Productivity is constant'
@@ -1494,7 +1463,11 @@ def _productivity_sections(
         # detail tabs), so every reservoir is selectable — not a fixed subset.
         parts.append(
             productivity_per_stage_chart(
-                per_stage_df, reference_label, names=names, transition=transition
+                per_stage_df,
+                reference_label,
+                names=names,
+                transition=transition,
+                one_sided=lone_productivity,
             )
         )
 
@@ -1571,6 +1544,11 @@ def _fpha_surface_sections(
     fpha_metrics = dataset.render.fpha_metrics
     if fpha_metrics.is_empty():
         return []
+    lone_note = (
+        " A plant only one side has shows that side's surface alone."
+        if "side" in fpha_metrics.columns and fpha_metrics["side"].is_not_null().any()
+        else ""
+    )
     return [
         section_title("Fitted production functions (FPHA)"),
         '<p style="color:#64748B;margin:-8px 0 12px">'
@@ -1581,7 +1559,7 @@ def _fpha_surface_sections(
         f" each surface or their difference ({names.candidate} − {reference_label}, MW);"
         " they"
         " nearly coincide at S = 0. Spillage (S) is shown separately at the max"
-        " V/Q corner. Pick a plant and stage.</p>",
+        f" V/Q corner. Pick a plant and stage.{lone_note}</p>",
         fpha_detail_chart(
             dataset.render.fpha_surface,
             dataset.render.fpha_spill,

@@ -273,7 +273,12 @@ def _compare(
         "read_novomodelo_hydro_bus_labels": {h: frozenset({0}) for h in hydro_ids},
         "read_novomodelo_fpha_fit_config": pl.DataFrame(),
         "read_novomodelo_hydro_metadata": {
-            h: {"max_turbined_m3s": 1100.0} for h in hydro_ids
+            h: {
+                "min_storage_hm3": 100.0,
+                "max_storage_hm3": 900.0,
+                "max_turbined_m3s": 1100.0,
+            }
+            for h in hydro_ids
         },
         "read_novomodelo_hydro_per_stage_bounds": pl.DataFrame(),
     }
@@ -357,8 +362,20 @@ class TestOneSidedPlants:
         ]
         paired = result.metrics.filter(pl.col("side").is_null())
         assert set(paired["novomodelo_id"]) == {_FURNAS}
-        for frame in (result.surface, result.spill, result.split, result.slices):
+        for frame in (result.split, result.slices):
             assert set(frame["novomodelo_id"]) == {_FURNAS}
+        for frame in (result.surface, result.spill):
+            sampled = frame.select("novomodelo_id", "stage", "source").unique()
+            assert set(sampled.rows()) == {
+                (code, stage, source)
+                for code, source in (
+                    (_FURNAS, "newave"),
+                    (_FURNAS, "novomodelo"),
+                    (_FUNIL_GRANDE, "newave"),
+                    (_M_DE_MORAES, "novomodelo"),
+                )
+                for stage in _STAGES
+            }
 
     def test_a_plant_only_one_side_has_gets_its_own_points_and_planes(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: NewaveCase

@@ -30,6 +30,7 @@ dataset is built from the same hermetic in-memory fixtures
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import re
@@ -1372,6 +1373,93 @@ class TestOneSidedPlantSelector:
 
         assert list(self._groups(tabs["tab-hydro-detail"])) == ["Only in NEWAVE"]
         assert list(self._groups(tabs["tab-thermal-detail"])) == ["Only in Novomodelo"]
+
+    @pytest.mark.parametrize("entity_type", ["hydro", "thermal"])
+    def test_a_card_with_no_trace_is_hidden_when_a_lone_plant_can_be_picked(
+        self, entity_type: str
+    ) -> None:
+        build = {
+            "hydro": report_builder.build_hydro_detail_tab,
+            "thermal": report_builder.build_thermal_detail_tab,
+        }[entity_type]
+
+        html = build(
+            self._pairs(entity_type),
+            one_sided=self._lone(7, "reference", entity_type=entity_type),
+        )
+
+        charts = re.findall(rf'<div id="({entity_type}-chart-[\w-]+)"', html)
+        assert charts
+        for div_id in charts:
+            steps = (
+                f"var card = document.getElementById('{div_id}').parentNode;",
+                "card.style.display = traces.length ? '' : 'none';",
+                f"if (!traces.length) {{ Plotly.purge('{div_id}'); return; }}",
+                f"Plotly.react('{div_id}', traces,",
+            )
+            assert re.search(r"\s*".join(map(re.escape, steps)), html), div_id
+
+    def test_without_a_lone_plant_no_card_is_hidden(self) -> None:
+        assert "card.style" not in self._hydro_tab(())
+
+    @staticmethod
+    def _lone_productivity(code: int, side: Side, name: str) -> list[SideValue]:
+        return [
+            SideValue(
+                "hydro", code, name, stage, "productivity_mw_per_m3s", side, value
+            )
+            for stage, value in ((1, 0.5), (0, 0.4))
+        ]
+
+    def _productivity_tab(
+        self, pairs: list[ResultComparison], one_sided: list[SideValue]
+    ) -> str:
+        dataset = build_results_dataset(
+            pairs, PercentileData(), 0.05, one_sided=one_sided
+        )
+        return report_builder.build_comparison_tabs(dataset)["tab-productivity"]
+
+    def test_a_lone_plant_with_productivity_joins_the_productivity_selector(
+        self,
+    ) -> None:
+        pairs = [
+            dataclasses.replace(row, variable="productivity_mw_per_m3s")
+            for row in self._pairs("hydro")
+        ]
+
+        html = self._productivity_tab(
+            pairs,
+            self._lone_productivity(7, "reference", "NOVA")
+            + self._lone_productivity(300, "compared", "LONE")
+            + self._lone(9, "compared", name="DRY"),
+        )
+
+        assert self._groups(html) == {
+            "Only in NEWAVE": ["NOVA (7) - only in NEWAVE"],
+            "Only in Novomodelo": ["LONE (300) - only in Novomodelo"],
+        }
+        data = self._plant_data(html, "prodstage")
+        assert set(data) == {"1_ZULU", "2_ALPHA", "7_NOVA", "300_LONE"}
+        assert data["7_NOVA"] == {
+            "name": "NOVA",
+            "code": 7,
+            "novomodelo_id": -1,
+            "side": "reference",
+            "productivity_mw_per_m3s_stages": [0, 1],
+            "productivity_mw_per_m3s_nw": [0.4, 0.5],
+            "productivity_mw_per_m3s_cb": [],
+        }
+        assert data["300_LONE"]["novomodelo_id"] == 300
+        assert data["300_LONE"]["productivity_mw_per_m3s_nw"] == []
+        assert data["300_LONE"]["productivity_mw_per_m3s_cb"] == [0.4, 0.5]
+
+    def test_lone_productivity_alone_draws_the_per_stage_section(self) -> None:
+        html = self._productivity_tab(
+            self._pairs("hydro"), self._lone_productivity(7, "reference", "NOVA")
+        )
+
+        assert "Realized productivity across stages" in html
+        assert set(self._plant_data(html, "prodstage")) == {"7_NOVA"}
 
 
 class TestOneSidedPlantTable:

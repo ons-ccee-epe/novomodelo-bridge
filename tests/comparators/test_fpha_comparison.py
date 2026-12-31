@@ -873,6 +873,169 @@ def test_fpha_slice_chart_draws_a_plant_only_one_side_has_as_one_series() -> Non
     assert drawn["2"]["fit"]["source_q_m3s"] is None
 
 
+def test_one_sided_surfaces_sample_that_sides_planes_alone() -> None:
+    from novomodelo_bridge.comparators.analyze import one_sided_fpha_surfaces
+
+    plane = {
+        "periodo": 0,
+        "plane_id": 1,
+        "fator_correcao": 1.0,
+        "gamma_0": 1.0,
+        "gamma_v": 0.0,
+        "gamma_q": 0.5,
+        "gamma_s": -0.01,
+        "gamma_lat": 0.0,
+    }
+    node = {
+        "periodo": 0,
+        "v_min_hm3": 10.0,
+        "v_max_hm3": 20.0,
+        "n_v": 2,
+        "q_min_m3s": 0.0,
+        "q_max_m3s": 10.0,
+        "n_q": 2,
+        "gh_min_mw": 0.0,
+        "gh_max_mw": 60.0,
+        "tipo": 1,
+    }
+    planes = _nw_planes([{**plane, "newave_code": code} for code in (7, 8, 9)])
+    grid = _nw_grid([{**node, "newave_code": code} for code in (7, 9)])
+
+    surface, spill = one_sided_fpha_surfaces(
+        planes, grid, {7: "NOVA", 8: "NO_GRID"}, "reference"
+    )
+
+    keys = ["novomodelo_id", "plant_name", "stage", "source"]
+    assert surface.select(keys).unique().rows() == [(7, "NOVA", 0, "newave")]
+    assert spill.select(keys).unique().rows() == [(7, "NOVA", 0, "newave")]
+    assert surface["gh_mw"].to_list() == [1.0, 6.0, 1.0, 6.0]
+    assert spill["s_m3s"].max() == 20.0
+
+
+def test_novomodelo_surfaces_use_the_plants_own_range() -> None:
+    from novomodelo_bridge.comparators.analyze import novomodelo_fpha_surfaces
+    from novomodelo_bridge.comparators.fpha import PlantRange
+
+    plane = {
+        "stage_id": 1,
+        "plane_id": 0,
+        "gamma_0": 2.0,
+        "gamma_v": 0.0,
+        "gamma_q": 0.5,
+        "gamma_s": 0.0,
+        "kappa": 0.5,
+        "valid_v_min_hm3": None,
+        "valid_v_max_hm3": None,
+        "valid_q_max_m3s": None,
+    }
+    planes = _cb_planes([{**plane, "hydro_id": code} for code in (300, 301, 302)])
+
+    surface, spill = novomodelo_fpha_surfaces(
+        planes,
+        {300: PlantRange(100.0, 200.0, 10.0), 301: PlantRange(0.0, 0.0, 0.0)},
+        {300: "LONE", 301: "IDLE", 302: "UNLISTED"},
+        "compared",
+    )
+
+    keys = ["novomodelo_id", "plant_name", "stage", "source"]
+    assert surface.select(keys).unique().rows() == [(300, "LONE", 1, "novomodelo")]
+    assert spill.select(keys).unique().rows() == [(300, "LONE", 1, "novomodelo")]
+    assert sorted(surface["v_hm3"].unique()) == [100.0, 125.0, 150.0, 175.0, 200.0]
+    assert sorted(surface["q_m3s"].unique()) == [0.0, 2.5, 5.0, 7.5, 10.0]
+    assert surface.filter(pl.col("q_m3s") == 0.0)["gh_mw"].unique().to_list() == [1.0]
+
+
+def _sided_surfaces() -> tuple[pl.DataFrame, pl.DataFrame]:
+    """A pair (0), a reference-only plant (7) and a compared-only plant (300)."""
+    sources = {0: ("newave", "novomodelo"), 7: ("newave",), 300: ("novomodelo",)}
+    names = {0: "PAIR", 7: "NOVA", 300: "LONE"}
+    keys = [
+        {"novomodelo_id": i, "plant_name": names[i], "stage": 0, "source": source}
+        for i, held in sources.items()
+        for source in held
+    ]
+    surface = _surface_frame(
+        [
+            {**key, "v_hm3": v, "q_m3s": q, "gh_mw": q}
+            for key in keys
+            for v in (10.0, 20.0)
+            for q in (0.0, 5.0)
+        ]
+    )
+    spill = _spill_frame(
+        [{**key, "s_m3s": s, "gh_mw": 1.0} for key in keys for s in (0.0, 10.0)]
+    )
+    return surface, spill
+
+
+def _option_groups(html: str) -> dict[str, list[str]]:
+    return {
+        label: re.findall(r"<option [^>]*>(.*?)</option>", body)
+        for label, body in re.findall(r'<optgroup label="(.*?)">(.*?)</optgroup>', html)
+    }
+
+
+def test_fpha_detail_chart_lists_a_plant_of_one_side_apart() -> None:
+    from novomodelo_bridge.comparators.charts import fpha_detail_chart
+
+    surface, spill = _sided_surfaces()
+
+    html = fpha_detail_chart(surface, spill, "DECOMP")
+
+    assert _option_groups(html) == {
+        "Only in DECOMP": ["NOVA (7) - only in DECOMP"],
+        "Only in Novomodelo": ["LONE (300) - only in Novomodelo"],
+    }
+    assert re.findall(r"<option [^>]*>(.*?)</option>", html)[0] == "PAIR"
+    match = re.search(r"var fphaData = (\{.*\});\n", html)
+    assert match is not None
+    data = json.loads(match.group(1))
+    assert {cid: plant.get("side") for cid, plant in data.items()} == {
+        "0": None,
+        "7": "reference",
+        "300": "compared",
+    }
+    assert "if (p.side) {" in html
+
+    paired = fpha_detail_chart(
+        surface.filter(pl.col("novomodelo_id") == 0), spill, "DECOMP"
+    )
+    assert "<optgroup" not in paired
+    assert "p.side" not in paired
+
+
+def test_fpha_slice_chart_lists_a_plant_of_one_side_apart() -> None:
+    from novomodelo_bridge.comparators.charts import fpha_slice_chart
+    from novomodelo_bridge.comparators.operating_points import (
+        FPHA_FIT_INPUTS_SCHEMA,
+        FPHA_SLICE_SCHEMA,
+    )
+
+    slices = pl.DataFrame(
+        [
+            (cid, 0, "source_planes", q, q * 0.5)
+            for cid in (0, 1, 2)
+            for q in (0.0, 50.0)
+        ],
+        schema=FPHA_SLICE_SCHEMA,
+        orient="row",
+    )
+    fit_inputs = pl.DataFrame(
+        [{"novomodelo_id": i, "plant_name": f"P{i}", "stage": 0} for i in (0, 1, 2)],
+        schema=FPHA_FIT_INPUTS_SCHEMA,
+    )
+
+    html = fpha_slice_chart(
+        slices, fit_inputs, _sided_split(None, "reference", "compared"), "DECOMP"
+    )
+
+    assert _option_groups(html) == {
+        "Only in DECOMP": ["P1 (1) - only in DECOMP"],
+        "Only in Novomodelo": ["P2 (2) - only in Novomodelo"],
+    }
+    assert '<option value="0">P0</option>' in html
+
+
 def _one_sided_metrics() -> pl.DataFrame:
     """Two paired plants and one the reference alone has, with 12 planes."""
     paired = _fpha_metrics([0.01, 0.12])

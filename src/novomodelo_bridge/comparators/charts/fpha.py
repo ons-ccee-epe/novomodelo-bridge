@@ -8,7 +8,7 @@ tie share, and the GH-vs-turbined-flow slice with each model's fit inputs.
 
 from __future__ import annotations
 
-from typing import TypedDict, cast
+from typing import TYPE_CHECKING, TypedDict, cast
 
 import polars as pl
 
@@ -16,6 +16,7 @@ from novomodelo_bridge.comparators import analyze
 from novomodelo_bridge.comparators.charts._shared import (
     _ONE_SIDED_CAPTION_NOTE,
     _absent_side_label,
+    lone_option_groups,
     missing_side_cell,
 )
 from novomodelo_bridge.comparators.charts.names import SOURCE_MODEL_NAMES, ChartNames
@@ -32,6 +33,11 @@ from novomodelo_bridge.ui.html.document import (
 )
 from novomodelo_bridge.ui.html.plotly import LEGEND_DEFAULTS as _LEGEND
 from novomodelo_bridge.ui.html.plotly import MARGIN_DEFAULTS as _MARGIN
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from novomodelo_bridge.comparators.code_alignment import Side
 
 #: Worst surface NMAE, in % of the plant's max generation, above which a plant's
 #: fitted surface is flagged.
@@ -224,7 +230,33 @@ def _fpha_widget_data(
             "stages": sorted(int(s) for s in plant["by_stage"]),
             "byStage": plant["by_stage"],
         }
+        drawn = {key for entry in plant["by_stage"].values() for key in entry}
+        if not {"znw", "zcb"} <= drawn:
+            out[str(cid)]["side"] = REFERENCE if "znw" in drawn else COMPARED
     return out
+
+
+def _plant_options(
+    data: Mapping[str, Mapping[str, object]],
+    reference_label: str,
+    compared_label: str,
+) -> str:
+    """The ``<option>``s of a plant ``<select>``: the pairs by name, then each
+    side's lone plants."""
+    paired = "".join(
+        f'<option value="{cid}">{escape_text(str(entry["name"]))}</option>'
+        for cid, entry in sorted(data.items(), key=lambda kv: str(kv[1]["name"]))
+        if "side" not in entry
+    )
+    return paired + lone_option_groups(
+        (
+            (cid, str(entry["name"]), int(cid), cast("Side", entry["side"]))
+            for cid, entry in data.items()
+            if "side" in entry
+        ),
+        reference_label,
+        compared_label,
+    )
 
 
 def fpha_detail_chart(
@@ -236,7 +268,8 @@ def fpha_detail_chart(
 ) -> str:
     """Interactive per-plant FPHA surface comparison (heatmaps + spillage slice).
 
-    A plant ``<select>`` (every plant fitted on both sides) drives a stage
+    A plant ``<select>`` (the plants fitted on both sides, then the plants only
+    one side has, which draw that side's surface alone) drives a stage
     ``<select>``. For a reservoir plant the selected (plant, stage) renders one
     full-width rotatable 3D view of the production surface ``GH(V, Q)`` (sampled
     at the fitting-grid nodes at ``S = 0``) with NEWAVE / Novomodelo / Both / Difference
@@ -257,10 +290,44 @@ def fpha_detail_chart(
         return "<p>No production-function (FPHA) data available.</p>"
 
     data_json = json_for_script(data)
-    options = "".join(
-        f'<option value="{cid}">{escape_text(str(entry["name"]))}</option>'
-        for cid, entry in sorted(data.items(), key=lambda kv: str(kv[1]["name"]))
-    )
+    options = _plant_options(data, reference_label, names.candidate)
+    lone_js = ""
+    if any("side" in entry for entry in data.values()):
+        lone_js = f"""
+        if (p.side) {{
+            var ref = p.side === 'reference';
+            var z = ref ? d.znw : d.zcb;
+            var who = ref ? '{reference_label}' : '{names.candidate}';
+            var line = {{color: ref ? fphaNw : fphaCb, width: 2}};
+            if (reservoir) {{
+                Plotly.react('fpha-surf', [{{z: z, x: d.q, y: d.v, type: 'surface',
+                    name: who, colorscale: 'Viridis', colorbar: {{title: 'MW'}},
+                    hovertemplate: who + '<br>Q=%{{x}}<br>V=%{{y}}' +
+                        '<br>GH=%{{z}} MW<extra></extra>'}}], {{
+                    title: {{text: who + ' GH(V,Q)'}},
+                    height: 600, margin: {{l: 0, r: 0, t: 80, b: 0}},
+                    template: 'plotly_white',
+                    scene: {{xaxis: {{title: 'Turbined (m³/s)'}},
+                        yaxis: {{title: 'Volume (hm³)'}},
+                        zaxis: {{title: 'GH (MW)', autorange: true}},
+                        aspectmode: 'cube', camera: {{eye: {{x: 1.7, y: 1.7, z: 0.9}}}}}}
+                }}, {{responsive: true}});
+            }} else {{
+                Plotly.react('fpha-line', [{{x: d.q, y: z[0], name: who, type: 'scatter',
+                    mode: 'lines', line: line}}],
+                    Object.assign({{title: 'GH vs turbined flow',
+                        xaxis: {{title: 'Turbined (m³/s)'}},
+                        yaxis: {{title: 'GH (MW)'}}, hovermode: 'x unified'}}, lay),
+                    {{responsive: true}});
+            }}
+            Plotly.react('fpha-spill', [{{x: d.ss, y: ref ? d.spnw : d.spcb, name: who,
+                type: 'scatter', mode: 'lines', line: line}}],
+                Object.assign({{title: 'GH vs spilled flow (at max V/Q)',
+                    xaxis: {{title: 'Spilled (m³/s)'}},
+                    yaxis: {{title: 'GH (MW)'}}, hovermode: 'x unified'}}, lay),
+                {{responsive: true}});
+            return;
+        }}"""
 
     js = f"""
     var fphaData = {data_json};
@@ -290,7 +357,7 @@ def fpha_detail_chart(
             height: 360}};
         var reservoir = p.n_v > 1;
         fphaShow('fpha-surf-card', reservoir);
-        fphaShow('fpha-line-card', !reservoir);
+        fphaShow('fpha-line-card', !reservoir);{lone_js}
         if (reservoir) {{
             // One full-width 3D view; NEWAVE/Novomodelo/Both/Difference toggle buttons
             // switch which surfaces show (the two nearly coincide at S=0, so an
@@ -542,6 +609,9 @@ def _slice_widget_data(
         (r["novomodelo_id"], r["stage"]): r for r in fit_inputs.iter_rows(named=True)
     }
     splits = {(r["novomodelo_id"], r["stage"]): r for r in split.iter_rows(named=True)}
+    lone = {
+        str(cid): row["side"] for (cid, _), row in splits.items() if row.get("side")
+    }
     plants: dict[str, dict[str, object]] = {}
     for (cid, stage), sub in slices.partition_by(
         "novomodelo_id", "stage", as_dict=True
@@ -564,10 +634,12 @@ def _slice_widget_data(
             "fit": _clean(fit),
             "split": _clean(splits.get(key, {})),
         }
-    for plant in plants.values():
+    for cid, plant in plants.items():
         plant["stages"] = sorted(
             int(s) for s in cast("dict[str, object]", plant["byStage"])
         )
+        if cid in lone:
+            plant["side"] = lone[cid]
     return plants
 
 
@@ -598,10 +670,7 @@ def fpha_slice_chart(
     data = _slice_widget_data(slices, fit_inputs, split)
     if not data:
         return "<p>No operating-point comparison available.</p>"
-    options = "".join(
-        f'<option value="{cid}">{escape_text(str(entry["name"]))}</option>'
-        for cid, entry in sorted(data.items(), key=lambda kv: str(kv[1]["name"]))
-    )
+    options = _plant_options(data, reference_label, names.candidate)
     ref = escape_text(reference_label)
     cand = escape_text(names.candidate)
     js = f"""

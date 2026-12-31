@@ -31,9 +31,10 @@ from novomodelo_bridge.ui.html.plotly import MARGIN_DEFAULTS as _MARGIN
 from novomodelo_bridge.ui.theme import BAND_FILL, BAND_LINE, TRANSITION_LINE_COLOR
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Collection, Iterable, Mapping, Sequence
 
     from novomodelo_bridge.comparators.code_alignment import Side
+    from novomodelo_bridge.comparators.model import SideValue
 
 _BAND_FILL = BAND_FILL
 _BAND_LINE = BAND_LINE
@@ -452,6 +453,75 @@ def one_sided_plant_table(
     )
 
 
+def lone_option_groups(
+    lone: Iterable[tuple[str, str, int, Side]],
+    reference_label: str,
+    compared_label: str,
+) -> str:
+    """The ``Only in <side>`` option groups of a plant ``<select>``, for the
+    ``(value, name, code, side)`` of each plant only one side has, ordered by
+    code; empty without one.
+    """
+    ordered = sorted(lone, key=lambda entry: entry[2])
+    groups: list[str] = []
+    for side, side_label in ((REFERENCE, reference_label), (COMPARED, compared_label)):
+        suffix = escape_text(f"only in {side_label}")
+        options = "".join(
+            f'<option value="{escape_attr(value)}">{escape_text(name)} '
+            f"({code}) - {suffix}</option>"
+            for value, name, code, held in ordered
+            if held == side
+        )
+        if options:
+            group = escape_attr(f"Only in {side_label}")
+            groups.append(f'<optgroup label="{group}">{options}</optgroup>')
+    return "".join(groups)
+
+
+def one_sided_plants(
+    one_sided: Sequence[SideValue],
+    entity_type: str,
+    paired_codes: Collection[int],
+) -> dict[tuple[int, str, Side], dict[str, dict[int, float]]]:
+    """The values by variable and stage of each ``(code, name, side)`` of
+    *entity_type* in *one_sided*."""
+    plants: dict[tuple[int, str, Side], dict[str, dict[int, float]]] = {}
+    for v in one_sided:
+        if v.entity_type != entity_type:
+            continue
+        if v.entity_id in paired_codes:
+            msg = f"{entity_type} {v.entity_id} is both paired and on one side"
+            raise ValueError(msg)
+        by_variable = plants.setdefault((v.entity_id, v.entity_name, v.side), {})
+        by_variable.setdefault(v.variable, {})[v.stage] = v.value
+    return plants
+
+
+def one_sided_entry(
+    code: int,
+    name: str,
+    side: Side,
+    values: Mapping[str, Mapping[int, float]],
+    variables: list[tuple[str, str]],
+) -> dict[str, Any]:
+    """The detail-widget entry of a plant only *side* has: that side's series
+    alone, and no id in the case (``novomodelo_id`` -1) for a reference plant."""
+    present, absent = ("nw", "cb") if side == REFERENCE else ("cb", "nw")
+    entry: dict[str, Any] = {
+        "name": name,
+        "code": code,
+        "novomodelo_id": code if side == COMPARED else -1,
+        "side": side,
+    }
+    for var_key, _var_label in variables:
+        stage_data = values.get(var_key, {})
+        stages = sorted(stage_data)
+        entry[f"{var_key}_stages"] = stages
+        entry[f"{var_key}_{present}"] = [stage_data[s] for s in stages]
+        entry[f"{var_key}_{absent}"] = []
+    return entry
+
+
 def _build_interactive_detail_html(
     js_plants: dict[str, dict],
     variables: list[tuple[str, str]],
@@ -468,7 +538,8 @@ def _build_interactive_detail_html(
     *transition* marks a shortened study's end on every chart. A variable in
     *optional* has its chart cleared for a plant with no stage of it. A plant
     with a ``side`` key is one only that side has: it is listed by code in the
-    side's option group, after the other plants.
+    side's option group, after the other plants. When there is such a plant, a
+    chart with no trace for the picked plant is hidden with its card.
     """
     data_json = json_for_script(js_plants)
     marks: dict[str, Any] = {}
@@ -500,26 +571,21 @@ def _build_interactive_detail_html(
         code = entry["code"]
         options.append(f'<option value="{pid}">{name} ({code})</option>')
 
-    side_notes: dict[str, str] = {}
-    for side, side_label in ((REFERENCE, reference_label), (COMPARED, names.candidate)):
-        lone = sorted(
-            (item for item in js_plants.items() if item[1].get("side") == side),
-            key=lambda x: x[1]["code"],
+    lone = [
+        (pid, entry["name"], entry["code"], entry["side"])
+        for pid, entry in js_plants.items()
+        if "side" in entry
+    ]
+    options.append(lone_option_groups(lone, reference_label, names.candidate))
+    held = {side for *_, side in lone}
+    side_notes = {
+        side: f"<span>Only in {escape_text(side_label)}: shown without comparison</span>"
+        for side, side_label in (
+            (REFERENCE, reference_label),
+            (COMPARED, names.candidate),
         )
-        if not lone:
-            continue
-        group = escape_attr(f"Only in {side_label}")
-        suffix = escape_text(f"only in {side_label}")
-        options.append(f'<optgroup label="{group}">')
-        options.extend(
-            f'<option value="{escape_attr(pid)}">{escape_text(entry["name"])} '
-            f"({entry['code']}) - {suffix}</option>"
-            for pid, entry in lone
-        )
-        options.append("</optgroup>")
-        side_notes[side] = (
-            f"<span>Only in {escape_text(side_label)}: shown without comparison</span>"
-        )
+        if side in held
+    }
     info_js = "'<span>Code: ' + d.code + '</span>'"
     if side_notes:
         info_js = f"d.side ? {json_for_script(side_notes)}[d.side] : {info_js}"
@@ -530,7 +596,15 @@ def _build_interactive_detail_html(
         div_id = f"{prefix}-chart-{var_key.replace('_', '-')}"
         purge_js = (
             f"\n            if (!s.length) {{ Plotly.purge('{div_id}'); return; }}"
-            if var_key in optional
+            if var_key in optional and not side_notes
+            else ""
+        )
+        hide_js = (
+            f"""
+            var card = document.getElementById('{div_id}').parentNode;
+            card.style.display = traces.length ? '' : 'none';
+            if (!traces.length) {{ Plotly.purge('{div_id}'); return; }}"""
+            if side_notes
             else ""
         )
         update_calls.append(f"""
@@ -594,7 +668,7 @@ def _build_interactive_detail_html(
                 traces.push({{x: s, y: bMax, name: 'Upper bound',
                     type: 'scatter', mode: 'lines', connectgaps: false,
                     line: {{color: '#888', width: 1.2, dash: 'dash'}}}});
-            }}
+            }}{hide_js}
             Plotly.react('{div_id}', traces, {{
                 title: d.name + ' \u2014 {var_label}',
                 xaxis: {{title: 'Stage', automargin: true}},

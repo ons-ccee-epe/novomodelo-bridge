@@ -15,7 +15,8 @@ each model operates.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import polars as pl
@@ -23,6 +24,8 @@ import polars as pl
 from novomodelo_bridge.comparators.code_alignment import REFERENCE
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
     from novomodelo_bridge.comparators.code_alignment import Side
 
 #: Output schema of the per-(plant, stage) FPHA fidelity metrics frame (the
@@ -62,6 +65,92 @@ FPHA_SPILL_SCHEMA: dict[str, type[pl.DataType]] = {
     "source": pl.Utf8,
     "gh_mw": pl.Float64,
 }
+
+#: A fitting grid in the source model's shape, one row per plant and period.
+FPHA_GRID_SCHEMA: dict[str, type[pl.DataType]] = {
+    "newave_code": pl.Int64,
+    "periodo": pl.Int64,
+    "v_min_hm3": pl.Float64,
+    "v_max_hm3": pl.Float64,
+    "q_min_m3s": pl.Float64,
+    "q_max_m3s": pl.Float64,
+    "n_v": pl.Int64,
+    "n_q": pl.Int64,
+    "volume_offset_hm3": pl.Float64,
+}
+
+_VOLUME_NODES = 5
+_FLOW_NODES = 5
+
+
+@dataclass(frozen=True)
+class PlantRange:
+    """The static limits of one plant in one Novomodelo case.
+
+    Attributes:
+        v_min_hm3: Minimum absolute storage, hm3.
+        v_max_hm3: Maximum absolute storage, hm3.
+        q_max_m3s: Maximum turbined flow, m3/s.
+    """
+
+    v_min_hm3: float
+    v_max_hm3: float
+    q_max_m3s: float
+
+
+def plant_ranges(
+    metadata: Mapping[int, Mapping[str, Any]], codes: Iterable[int]
+) -> dict[int, PlantRange]:
+    """The limits of the plants of *codes* held by *metadata*, the map
+    ``read_novomodelo_hydro_metadata`` returns."""
+    return {
+        code: PlantRange(
+            metadata[code]["min_storage_hm3"],
+            metadata[code]["max_storage_hm3"],
+            metadata[code]["max_turbined_m3s"],
+        )
+        for code in codes
+        if code in metadata
+    }
+
+
+def fit_grid_row(
+    code: int, periodo: int, limits: PlantRange
+) -> dict[str, float | int] | None:
+    """The :data:`FPHA_GRID_SCHEMA` row that samples Novomodelo planes over
+    *limits*, or ``None`` when they leave nothing to sample.
+
+    ``volume_offset_hm3`` is 0.0 because Novomodelo's planes take absolute
+    storage.
+    """
+    if limits.v_max_hm3 < limits.v_min_hm3 or limits.q_max_m3s <= 0.0:
+        return None
+    return {
+        "newave_code": code,
+        "periodo": periodo,
+        "v_min_hm3": limits.v_min_hm3,
+        "v_max_hm3": limits.v_max_hm3,
+        "q_min_m3s": 0.0,
+        "q_max_m3s": limits.q_max_m3s,
+        "n_v": _VOLUME_NODES if limits.v_max_hm3 > limits.v_min_hm3 else 1,
+        "n_q": _FLOW_NODES,
+        "volume_offset_hm3": 0.0,
+    }
+
+
+def novomodelo_source_planes(planes: pl.DataFrame) -> pl.DataFrame:
+    """Novomodelo planes in the source model's shape, ``periodo`` holding
+    ``stage_id``: ``kappa`` scales the intercept only, so it folds into
+    ``gamma_0`` and the correction factor is one."""
+    return planes.select(
+        pl.col("hydro_id").cast(pl.Int64).alias("newave_code"),
+        pl.col("stage_id").cast(pl.Int64).alias("periodo"),
+        (pl.col("gamma_0") * pl.col("kappa")).alias("gamma_0"),
+        "gamma_v",
+        "gamma_q",
+        "gamma_s",
+        pl.lit(1.0).alias("fator_correcao"),
+    )
 
 
 def dense_grid(

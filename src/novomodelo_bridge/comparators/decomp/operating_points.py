@@ -31,8 +31,11 @@ import polars as pl
 
 from novomodelo_bridge.comparators.analyze import (
     build_fpha_comparison,
+    novomodelo_fpha_surfaces,
+    one_sided_fpha_surfaces,
     one_sided_plant_metrics,
 )
+from novomodelo_bridge.comparators.code_alignment import COMPARED, REFERENCE
 from novomodelo_bridge.comparators.decomp.readers import (
     DEC_OPER_SIST_EFFECT,
     DEC_OPER_USIH_EFFECT,
@@ -43,6 +46,7 @@ from novomodelo_bridge.comparators.decomp.readers import (
     read_eco_fpha,
     read_or_note,
 )
+from novomodelo_bridge.comparators.fpha import plant_ranges
 from novomodelo_bridge.comparators.operating_points import (
     LINK_SCHEMA,
     POINT_KEYS,
@@ -403,11 +407,13 @@ def _fpha_frames(
                 paired,
             )
         )
+    lone_eval = pl.DataFrame()
     if lone:
         model = _model(lone)
+        lone_eval = evaluate_source_model(source, model)
         parts.append(
             source_only_frames(
-                evaluate_source_model(source, model),
+                lone_eval,
                 model,
                 _exact_check(printed, eff, model),
                 reference_only,
@@ -422,8 +428,9 @@ def _fpha_frames(
 
     frames = joined_frames(*parts)
     metrics: list[pl.DataFrame] = []
+    surfaces: list[tuple[pl.DataFrame, pl.DataFrame]] = []
     if pairs:
-        paired_metrics, frames["surface"], frames["spill"] = build_fpha_comparison(
+        paired_metrics, surface, spill = build_fpha_comparison(
             _folded_source_planes(source_planes, source_eval, pairs),
             None if eco is None else _source_grid(eco, hydraulics),
             novomodelo_planes,
@@ -431,6 +438,23 @@ def _fpha_frames(
             paired,
         )
         metrics.append(paired_metrics)
+        surfaces.append((surface, spill))
+    if lone and eco is not None:
+        surfaces.append(
+            _reference_surfaces(
+                source_planes, lone_eval, lone, eco, hydraulics, reference_only
+            )
+        )
+    metadata = novomodelo_readers.read_novomodelo_hydro_metadata(novomodelo_output_dir)
+    surfaces.append(
+        novomodelo_fpha_surfaces(
+            novomodelo_planes,
+            plant_ranges(metadata, compared_only),
+            compared_only,
+            COMPARED,
+        )
+    )
+    frames["surface"], frames["spill"] = map(pl.concat, zip(*surfaces, strict=True))
     metrics.extend(
         one_sided_plant_metrics(
             hydros,
@@ -442,6 +466,26 @@ def _fpha_frames(
     )
     frames["metrics"] = pl.concat(metrics, how="diagonal")
     return frames
+
+
+def _reference_surfaces(
+    planes: pl.DataFrame,
+    source_eval: pl.DataFrame,
+    lone: set[tuple[int, int]],
+    eco: pl.DataFrame,
+    hydraulics: Mapping[int, Hydraulics],
+    names: Mapping[int, str],
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """The surface and spill frames of the deck-only plants, on the report's
+    stages (``estagio`` - 1)."""
+    folded, grid = (
+        frame.with_columns(pl.col("periodo") - 1)
+        for frame in (
+            _folded_source_planes(planes, source_eval, lone),
+            _source_grid(eco, hydraulics),
+        )
+    )
+    return one_sided_fpha_surfaces(folded, grid, names, REFERENCE)
 
 
 def _fit_windows(eco: pl.DataFrame) -> dict[tuple[int, int], FitWindow]:

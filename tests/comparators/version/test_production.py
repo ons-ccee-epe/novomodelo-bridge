@@ -646,7 +646,17 @@ class TestSolvedCases:
             "side",
             "nmae",
         ).rows() == [(2, "ITAIPU", stage, *counts, side, None) for stage in (0, 1)]
-        assert surface["plant_name"].unique().to_list() == ["FURNAS"]
+        source = "newave" if side == "reference" else "novomodelo"
+        sampled = surface.select("plant_name", "stage", "source").unique()
+        assert set(sampled.rows()) == {
+            (name, stage, drawn)
+            for name, drawn in (
+                ("FURNAS", "newave"),
+                ("FURNAS", "novomodelo"),
+                ("ITAIPU", source),
+            )
+            for stage in (0, 1)
+        }
 
     def test_a_paired_plant_with_planes_on_the_candidate_only_has_no_row(
         self, tmp_path: Path

@@ -279,7 +279,12 @@ def _compare(
             schema_overrides={"turbined_fit_max_m3s": pl.Float64},
         ),
         "read_novomodelo_hydro_metadata": {
-            h: {"max_turbined_m3s": 220.0} for h in runs.hydro_ids
+            h: {
+                "min_storage_hm3": 600.0,
+                "max_storage_hm3": 792.0,
+                "max_turbined_m3s": 220.0,
+            }
+            for h in runs.hydro_ids
         },
         "read_novomodelo_hydro_per_stage_bounds": pl.DataFrame(
             {
@@ -1111,8 +1116,10 @@ class TestPlantsOneSideHas:
         assert metrics["side"].unique().to_list() == ["reference"]
         assert metrics["n_planes_newave"].min() > 0
         assert metrics["n_planes_novomodelo"].null_count() == metrics.height
-        for frame in (result.surface, result.masked_hydro):
-            assert camargos not in frame["novomodelo_id"].to_list()
+        for frame in (result.surface, result.spill):
+            own = frame.filter(pl.col("novomodelo_id") == camargos)
+            assert set(own.select("stage", "source").unique().rows()) == {(0, "newave")}
+        assert camargos not in result.masked_hydro["novomodelo_id"].to_list()
 
     def test_a_case_only_plant_keeps_its_own_rows_beside_the_pair(
         self,
@@ -1144,5 +1151,10 @@ class TestPlantsOneSideHas:
         lone = result.metrics.filter(pl.col("novomodelo_id") == itutinga)
         assert lone["side"].unique().to_list() == ["compared"]
         assert lone["n_planes_novomodelo"].to_list() == [2]
-        assert set(result.surface["novomodelo_id"].to_list()) == {camargos}
+        for frame in (result.surface, result.spill):
+            assert set(frame.select("novomodelo_id", "source").unique().rows()) == {
+                (camargos, "newave"),
+                (camargos, "novomodelo"),
+                (itutinga, "novomodelo"),
+            }
         assert itutinga not in result.masked_hydro["novomodelo_id"].to_list()

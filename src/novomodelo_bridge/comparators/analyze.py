@@ -31,11 +31,14 @@ from novomodelo_bridge.comparators.dataset import (
     RenderInputs,
 )
 from novomodelo_bridge.comparators.fpha import (
+    FPHA_GRID_SCHEMA,
     FPHA_METRICS_SCHEMA,
     FPHA_SPILL_SCHEMA,
     FPHA_SURFACE_SCHEMA,
     dense_grid,
+    fit_grid_row,
     novomodelo_plane_arrays,
+    novomodelo_source_planes,
 )
 from novomodelo_bridge.comparators.model import ResultComparison, build_results_summary
 from novomodelo_bridge.core import agreement
@@ -58,6 +61,7 @@ if TYPE_CHECKING:
     import pandas as pd
 
     from novomodelo_bridge.comparators.code_alignment import Alignment, Side
+    from novomodelo_bridge.comparators.fpha import PlantRange
     from novomodelo_bridge.comparators.model import PercentileData, SideValue
 
 _LOG = logging.getLogger(__name__)
@@ -1509,59 +1513,50 @@ def _partition_by_pair(
 
 
 @dataclass(frozen=True)
-class _FphaPairSamples:
-    """One (plant, stage)'s two envelopes sampled for the FPHA frames.
+class _FphaSample:
+    """One source's envelope of one (plant, stage), sampled for the FPHA frames.
 
-    ``v_hm3``/``q_m3s`` and both ``gh_*`` surfaces are ``(n_v, n_q)`` grids on
-    the source model's fitting nodes; the ``spill_*`` arrays share the ``s_m3s``
-    sweep at the max V/Q corner.
+    ``v_hm3``/``q_m3s``/``gh_mw`` are ``(n_v, n_q)`` grids on the fitting nodes;
+    ``spill_gh_mw`` follows the ``s_m3s`` sweep at the max V/Q corner.
     """
 
     novomodelo_id: int
     stage: int
+    source: str
     n_v: int
-    n_planes_newave: int
-    n_planes_novomodelo: int
+    n_planes: int
     v_hm3: np.ndarray
     q_m3s: np.ndarray
-    gh_newave: np.ndarray
-    gh_novomodelo: np.ndarray
+    gh_mw: np.ndarray
     s_m3s: np.ndarray
-    spill_gh_newave: np.ndarray
-    spill_gh_novomodelo: np.ndarray
+    spill_gh_mw: np.ndarray
 
 
-def _sample_fpha_pair(
+def _sample_fpha(
     novomodelo_id: int,
     stage: int,
-    nw_sub: pl.DataFrame,
-    cb_sub: pl.DataFrame,
-    grid_row: pl.DataFrame,
+    source: str,
+    planes: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    node: Mapping[str, float],
     *,
+    volume_offset: float,
     spill_n: int,
-) -> _FphaPairSamples:
-    """Evaluate both envelopes on the source model's grid and the spillage slice."""
-    g = grid_row.row(0, named=True)
-    v_min = float(g["v_min_hm3"])
-    offset = float(g.get("volume_offset_hm3", v_min))
-    v_max = float(g["v_max_hm3"])
-    q_min = float(g["q_min_m3s"])
-    q_max = float(g["q_max_m3s"])
-    n_v = int(g["n_v"])
+) -> _FphaSample:
+    """Evaluate one envelope on the grid row *node* and the spillage slice."""
+    v_min = float(node["v_min_hm3"])
+    v_max = float(node["v_max_hm3"])
+    q_min = float(node["q_min_m3s"])
+    q_max = float(node["q_max_m3s"])
+    n_v = int(node["n_v"])
 
-    # Sample at the source model's own fitting-grid nodes (Npt_V x Npt_Q).
+    # Sample at the fitting-grid nodes themselves (Npt_V x Npt_Q).
     if n_v <= 1 or v_max <= v_min:
         v_axis = np.array([v_min], dtype=float)
     else:
         v_axis = np.linspace(v_min, v_max, n_v)
-    q_axis = np.linspace(q_min, q_max, max(int(g["n_q"]), 2))
+    q_axis = np.linspace(q_min, q_max, max(int(node["n_q"]), 2))
     vv, qq = np.meshgrid(v_axis, q_axis, indexing="ij")
-    ss = np.zeros_like(vv)
-
-    nw_arr = _plane_arrays(nw_sub, "fator_correcao")
-    cb_arr = novomodelo_plane_arrays(cb_sub)
-    nw_gh = dense_grid(*nw_arr, vv, qq, ss, volume_offset=offset)
-    cb_gh = dense_grid(*cb_arr, vv, qq, ss, volume_offset=0.0)
+    gh = dense_grid(*planes, vv, qq, np.zeros_like(vv), volume_offset=volume_offset)
 
     # Spillage slice at the max V/Q corner: GH vs spill up to ~2x q_max.
     s_axis = (
@@ -1569,43 +1564,49 @@ def _sample_fpha_pair(
         if q_max > 0.0
         else np.array([0.0], dtype=float)
     )
-    v_fix = np.full_like(s_axis, v_max)
-    q_fix = np.full_like(s_axis, q_max)
-    nw_sp = dense_grid(*nw_arr, v_fix, q_fix, s_axis, volume_offset=offset)
-    cb_sp = dense_grid(*cb_arr, v_fix, q_fix, s_axis, volume_offset=0.0)
-
-    return _FphaPairSamples(
+    spill_gh = dense_grid(
+        *planes,
+        np.full_like(s_axis, v_max),
+        np.full_like(s_axis, q_max),
+        s_axis,
+        volume_offset=volume_offset,
+    )
+    return _FphaSample(
         novomodelo_id=novomodelo_id,
         stage=stage,
+        source=source,
         n_v=n_v,
-        n_planes_newave=nw_sub.height,
-        n_planes_novomodelo=cb_sub.height,
+        n_planes=planes[0].size,
         v_hm3=vv,
         q_m3s=qq,
-        gh_newave=nw_gh,
-        gh_novomodelo=cb_gh,
+        gh_mw=gh,
         s_m3s=s_axis,
-        spill_gh_newave=nw_sp,
-        spill_gh_novomodelo=cb_sp,
+        spill_gh_mw=spill_gh,
     )
 
 
-def _fpha_metric_row(pair: _FphaPairSamples, plant_name: str) -> dict[str, object]:
+def _source_offset(node: Mapping[str, float]) -> float:
+    return float(node.get("volume_offset_hm3", node["v_min_hm3"]))
+
+
+def _fpha_metric_row(
+    nw: _FphaSample, cb: _FphaSample, plant_name: str
+) -> dict[str, object]:
     """One :data:`~novomodelo_bridge.comparators.fpha.FPHA_METRICS_SCHEMA` row."""
     # Fidelity metrics, normalized to the plant's max generation (the corner
     # value v_max/q_max, which the grid includes as its last point).
-    gh_max_nw = float(pair.gh_newave[-1, -1])
-    gh_max_cb = float(pair.gh_novomodelo[-1, -1])
-    diff = pair.gh_novomodelo - pair.gh_newave
+    gh_max_nw = float(nw.gh_mw[-1, -1])
+    gh_max_cb = float(cb.gh_mw[-1, -1])
+    diff = cb.gh_mw - nw.gh_mw
     denom = abs(gh_max_nw)
     scaled = denom > 1e-9
     return {
-        "novomodelo_id": pair.novomodelo_id,
+        "novomodelo_id": nw.novomodelo_id,
         "plant_name": plant_name,
-        "stage": pair.stage,
-        "n_planes_newave": pair.n_planes_newave,
-        "n_planes_novomodelo": pair.n_planes_novomodelo,
-        "n_v": pair.n_v,
+        "stage": nw.stage,
+        "n_planes_newave": nw.n_planes,
+        "n_planes_novomodelo": cb.n_planes,
+        "n_v": nw.n_v,
         "nmae": float(np.mean(np.abs(diff)) / denom) if scaled else None,
         "bias": float(np.mean(diff) / denom) if scaled else None,
         "max_abs_dev": float(np.max(np.abs(diff))),
@@ -1613,77 +1614,128 @@ def _fpha_metric_row(pair: _FphaPairSamples, plant_name: str) -> dict[str, objec
     }
 
 
-def _fpha_surface_frame(
-    pairs: Sequence[_FphaPairSamples], name_table: pl.DataFrame
+def _fpha_sample_frame(
+    samples: Sequence[_FphaSample],
+    names: Mapping[int, str],
+    values: Mapping[str, Sequence[np.ndarray]],
+    schema: Mapping[str, type[pl.DataType]],
+    axes: Sequence[str],
 ) -> pl.DataFrame:
-    """Stack both models' sampled ``(V, Q)`` surfaces into the surface frame."""
-
-    def _stack(gh: list[np.ndarray], source: str) -> pl.DataFrame:
-        return pl.DataFrame(
-            {
-                "novomodelo_id": np.concatenate(
-                    [
-                        np.full(p.v_hm3.size, p.novomodelo_id, dtype=np.int64)
-                        for p in pairs
-                    ]
-                ),
-                "stage": np.concatenate(
-                    [np.full(p.v_hm3.size, p.stage, dtype=np.int64) for p in pairs]
-                ),
-                "v_hm3": np.concatenate([p.v_hm3.reshape(-1) for p in pairs]),
-                "q_m3s": np.concatenate([p.q_m3s.reshape(-1) for p in pairs]),
-                "gh_mw": np.concatenate(gh),
-            }
-        ).with_columns(pl.lit(source).alias("source"))
-
+    """Stack one array of each sample per column of *values*, keyed and named."""
+    sizes = [array.size for array in values["gh_mw"]]
+    name_table = pl.DataFrame(
+        {"novomodelo_id": list(names), "plant_name": list(names.values())},
+        schema={"novomodelo_id": pl.Int64, "plant_name": pl.Utf8},
+    )
     return (
-        pl.concat(
-            [
-                _stack([p.gh_newave.reshape(-1) for p in pairs], "newave"),
-                _stack([p.gh_novomodelo.reshape(-1) for p in pairs], "novomodelo"),
-            ]
+        pl.DataFrame(
+            {
+                "novomodelo_id": np.repeat([s.novomodelo_id for s in samples], sizes),
+                "stage": np.repeat([s.stage for s in samples], sizes),
+                "source": np.repeat([s.source for s in samples], sizes),
+                **{
+                    column: np.concatenate([a.reshape(-1) for a in arrays])
+                    for column, arrays in values.items()
+                },
+            }
         )
         .join(name_table, on="novomodelo_id", how="left")
-        .select(list(FPHA_SURFACE_SCHEMA))
-        .cast({col: dtype() for col, dtype in FPHA_SURFACE_SCHEMA.items()})
-        .sort(["novomodelo_id", "stage", "source", "v_hm3", "q_m3s"])
+        .select(list(schema))
+        .cast({col: dtype() for col, dtype in schema.items()})
+        .sort(["novomodelo_id", "stage", "source", *axes])
     )
 
 
-def _fpha_spill_frame(
-    pairs: Sequence[_FphaPairSamples], name_table: pl.DataFrame
-) -> pl.DataFrame:
-    """Stack both models' sampled spillage slices into the spill frame."""
-
-    def _stack(gh: list[np.ndarray], source: str) -> pl.DataFrame:
-        return pl.DataFrame(
-            {
-                "novomodelo_id": np.concatenate(
-                    [
-                        np.full(p.s_m3s.size, p.novomodelo_id, dtype=np.int64)
-                        for p in pairs
-                    ]
-                ),
-                "stage": np.concatenate(
-                    [np.full(p.s_m3s.size, p.stage, dtype=np.int64) for p in pairs]
-                ),
-                "s_m3s": np.concatenate([p.s_m3s for p in pairs]),
-                "gh_mw": np.concatenate(gh),
-            }
-        ).with_columns(pl.lit(source).alias("source"))
-
-    return (
-        pl.concat(
-            [
-                _stack([p.spill_gh_newave for p in pairs], "newave"),
-                _stack([p.spill_gh_novomodelo for p in pairs], "novomodelo"),
-            ]
+def _fpha_frames(
+    samples: Sequence[_FphaSample], names: Mapping[int, str]
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """The surface and spill frames of *samples*, typed even without one."""
+    if not samples:
+        return (
+            pl.DataFrame(schema=FPHA_SURFACE_SCHEMA),
+            pl.DataFrame(schema=FPHA_SPILL_SCHEMA),
         )
-        .join(name_table, on="novomodelo_id", how="left")
-        .select(list(FPHA_SPILL_SCHEMA))
-        .cast({col: dtype() for col, dtype in FPHA_SPILL_SCHEMA.items()})
-        .sort(["novomodelo_id", "stage", "source", "s_m3s"])
+    surface = _fpha_sample_frame(
+        samples,
+        names,
+        {
+            "v_hm3": [s.v_hm3 for s in samples],
+            "q_m3s": [s.q_m3s for s in samples],
+            "gh_mw": [s.gh_mw for s in samples],
+        },
+        FPHA_SURFACE_SCHEMA,
+        ("v_hm3", "q_m3s"),
     )
+    spill = _fpha_sample_frame(
+        samples,
+        names,
+        {
+            "s_m3s": [s.s_m3s for s in samples],
+            "gh_mw": [s.spill_gh_mw for s in samples],
+        },
+        FPHA_SPILL_SCHEMA,
+        ("s_m3s",),
+    )
+    return surface, spill
+
+
+def one_sided_fpha_surfaces(
+    planes: pl.DataFrame,
+    grid: pl.DataFrame,
+    names: Mapping[int, str],
+    side: Side,
+    *,
+    spill_n: int = 15,
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """The surface and spill frames of the plants only *side* has, sampled from
+    that side's planes alone.
+
+    *planes* and *grid* are in the shape :func:`build_fpha_comparison` takes for
+    the source model, ``periodo`` holding the report stage. Only the plants in
+    *names* with a grid row are sampled.
+    """
+    source = "newave" if side == REFERENCE else "novomodelo"
+    lone = planes.filter(pl.col("newave_code").is_in(list(names)))
+    nodes = _partition_by_pair(grid, "newave_code", "periodo")
+    samples: list[_FphaSample] = []
+    for (code, stage), sub in _partition_by_pair(
+        lone, "newave_code", "periodo"
+    ).items():
+        if (code, stage) not in nodes:
+            continue
+        node = nodes[code, stage].row(0, named=True)
+        samples.append(
+            _sample_fpha(
+                code,
+                stage,
+                source,
+                _plane_arrays(sub, "fator_correcao"),
+                node,
+                volume_offset=_source_offset(node),
+                spill_n=spill_n,
+            )
+        )
+    return _fpha_frames(samples, names)
+
+
+def novomodelo_fpha_surfaces(
+    planes: pl.DataFrame,
+    ranges: Mapping[int, PlantRange],
+    names: Mapping[int, str],
+    side: Side,
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """:func:`one_sided_fpha_surfaces` of a Novomodelo run's planes, each plant
+    sampled over its own storage and turbined-flow range."""
+    source_planes = novomodelo_source_planes(planes)
+    rows = [
+        row
+        for code, stage in source_planes.select("newave_code", "periodo")
+        .unique()
+        .iter_rows()
+        if code in ranges and (row := fit_grid_row(code, stage, ranges[code]))
+    ]
+    grid = pl.DataFrame(rows, schema=FPHA_GRID_SCHEMA)
+    return one_sided_fpha_surfaces(source_planes, grid, names, side)
 
 
 def build_fpha_comparison(
@@ -1741,8 +1793,6 @@ def build_fpha_comparison(
     ):
         return empty
 
-    name_of = dict(names)
-
     periods = sorted({int(p) for p in nw_planes.get_column("periodo").to_list()})
     stage_of = {p: i for i, p in enumerate(periods)}
 
@@ -1750,7 +1800,7 @@ def build_fpha_comparison(
     grid_lookup = _partition_by_pair(nw_grid, "newave_code", "periodo")
     cb_lookup = _partition_by_pair(cb_planes, "hydro_id", "stage_id")
 
-    pairs: list[_FphaPairSamples] = []
+    pairs: list[tuple[_FphaSample, _FphaSample]] = []
     for (code, periodo), nw_sub in nw_lookup.items():
         novomodelo_id = code_to_novomodelo.get(code)
         stage = stage_of.get(periodo)
@@ -1760,30 +1810,37 @@ def build_fpha_comparison(
         grid_row = grid_lookup.get((code, periodo))
         if cb_sub is None or grid_row is None:
             continue
-        pairs.append(
-            _sample_fpha_pair(
-                novomodelo_id, stage, nw_sub, cb_sub, grid_row, spill_n=spill_n
-            )
+        node = grid_row.row(0, named=True)
+        nw_sample = _sample_fpha(
+            novomodelo_id,
+            stage,
+            "newave",
+            _plane_arrays(nw_sub, "fator_correcao"),
+            node,
+            volume_offset=_source_offset(node),
+            spill_n=spill_n,
         )
+        cb_sample = _sample_fpha(
+            novomodelo_id,
+            stage,
+            "novomodelo",
+            novomodelo_plane_arrays(cb_sub),
+            node,
+            volume_offset=0.0,
+            spill_n=spill_n,
+        )
+        pairs.append((nw_sample, cb_sample))
 
     if not pairs:
         return empty
 
-    name_table = pl.DataFrame(
-        {
-            "novomodelo_id": list(name_of.keys()),
-            "plant_name": list(name_of.values()),
-        },
-        schema={"novomodelo_id": pl.Int64, "plant_name": pl.Utf8},
-    )
-    surface = _fpha_surface_frame(pairs, name_table)
-    spill = _fpha_spill_frame(pairs, name_table)
+    surface, spill = _fpha_frames([s for pair in pairs for s in pair], names)
     metrics = pl.DataFrame(
         [
             _fpha_metric_row(
-                pair, name_of.get(pair.novomodelo_id, f"hydro_{pair.novomodelo_id}")
+                nw, cb, names.get(nw.novomodelo_id, f"hydro_{nw.novomodelo_id}")
             )
-            for pair in pairs
+            for nw, cb in pairs
         ],
         schema=FPHA_METRICS_SCHEMA,
     ).sort(["novomodelo_id", "stage"])
